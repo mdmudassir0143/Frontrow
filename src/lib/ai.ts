@@ -137,7 +137,8 @@ async function ollamaChat(s: Settings, o: CompleteOpts) {
     stream: !!o.onText,
     keep_alive: KEEP_ALIVE,
     messages: [{ role: 'system', content: o.system }, { role: 'user', content: o.prompt }],
-    options: { temperature: o.temperature ?? 0.8, num_ctx: 8192 },
+    // Comments are short: a smaller context window is faster and lighter on memory.
+    options: { temperature: o.temperature ?? (o.purpose === 'fast' ? 0.6 : 0.8), num_ctx: o.purpose === 'fast' ? 4096 : 8192 },
   };
   if (o.json) payload.format = 'json';
   if (THINKING.test(model)) payload.think = false;

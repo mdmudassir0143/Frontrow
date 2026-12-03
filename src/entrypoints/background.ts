@@ -99,7 +99,7 @@ export default defineBackground(() => {
       const onPartial = (items: { angle: string; text: string }[]) => post({ type: 'partial', items });
       try {
         const data = req.kind === 'comment'
-          ? await suggestComments(req.postId, { regenerate: req.regenerate, post: req.post, onPartial })
+          ? await suggestComments(req.postId, { regenerate: req.regenerate, post: req.post, onPartial, mode: req.mode })
           : await customPost(req.req, onPartial);
         post({ type: 'done', data });
       } catch (e: any) {

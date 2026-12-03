@@ -99,6 +99,8 @@ export interface SuggestionRow {
   usedComments?: number;
   /** Prompt version the drafts were written with. */
   v?: number;
+  /** All angles written (quick pair + "more"). */
+  complete?: boolean;
 }
 
 export interface TrendItem {

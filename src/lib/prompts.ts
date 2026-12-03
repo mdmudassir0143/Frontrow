@@ -57,69 +57,92 @@ const KIND_GUIDE: Record<ReturnType<typeof postKind>['kind'], string> = {
   educational: 'This is a how-to or lessons post. Say which point landed for you and why, add one practical tip, or ask a follow-up.',
 };
 
-export function commentPrompt({ settings, voice, examples, post, humanExamples }: {
+export type CommentMode = 'quick' | 'more' | 'all';
+
+/** Which reply angles to write. Quick = the one most people would post, plus the best second. */
+export function commentAngles(platform: 'linkedin' | 'x', text: string, mode: CommentMode): string[] {
+  const k = postKind(text);
+  const second = k.kind === 'question' ? 'Answer' : 'Short';
+  const all = ['Supportive', k.kind === 'question' ? 'Answer' : 'Add', 'Question', 'Short', platform === 'x' ? 'Quote post' : 'Repost with your take'];
+  const quick = ['Supportive', second];
+  if (mode === 'quick') return quick;
+  if (mode === 'more') return all.filter((a) => !quick.includes(a));
+  return all;
+}
+
+const ANGLE_GUIDE: Record<string, string> = {
+  Supportive: 'warm, positive agreement or encouragement that names one specific thing from the post. The reply most people would post.',
+  Answer: 'answers the question the post asks, honestly and casually. Only use what is known about the person; if unsure, a general "same here" plus a feeling is fine.',
+  Add: 'agrees and adds one small, concrete point the post did not say.',
+  Question: 'a friendly, curious question that is easy for the author to answer.',
+  Short: 'a quick 3-12 word reaction a real person would type.',
+  'Quote post': '1-2 sentences the person would write when sharing this with their own followers.',
+  'Repost with your take': '1-2 sentences the person would write when sharing this with their own followers.',
+};
+
+/**
+ * Comment prompt. The system message holds everything that is the same for every post (rules,
+ * the person, the tone example) so Ollama can reuse it from cache; the post comes last.
+ */
+export function commentPrompt({ settings, voice, examples, post, humanExamples, mode = 'quick', already = [] }: {
   settings: Settings; voice?: Voice; examples?: Example[];
   post: Pick<StoredPost, 'platform' | 'author' | 'authorHeadline' | 'text' | 'comments'>;
   /** Comments by other people that got likes: style reference only. */
   humanExamples?: { text: string; likes: number }[];
+  mode?: CommentMode;
+  /** Drafts already shown, so "more" doesn't repeat them. */
+  already?: { angle: string; text: string }[];
 }) {
   const k = postKind(post.text);
   const x = post.platform === 'x';
-  const limit = k.short
-    ? (x ? 'Keep every reply under 140 characters except "Your take" (under 220).' : 'Keep every comment to 1-2 short sentences.')
-    : (x ? 'Each reply under 240 characters.' : 'Each comment 1-3 sentences, under 350 characters.');
-  const quote = x ? 'Quote post' : 'Repost with your take';
-  const system = `You write replies to social media posts for ONE specific person, in their voice. Your replies read like a real human typed them on their phone: warm, natural, specific to the post.
-Hard rules:
-- Never invent anything about the person: no projects, companies, wallets, holdings, numbers, clients or events they did not mention in their profile or samples.
-- Never introduce technical terms, products or tickers that are not in the post or the person's profile.
-- Never use: ${BANNED.join(', ')}.
-- Talk to the author ("you"), never about them in the third person.
-- Hashtags: none.${k.emoji ? '' : ' Emoji: none.'}
-Reply with JSON only.`;
+  const angles = commentAngles(post.platform, post.text, mode);
 
-  const existing = (post.comments || []).filter((c) => c.text.trim()).slice(0, 6);
-  const existingBlock = existing.length
-    ? `OTHER PEOPLE'S COMMENTS ON THIS POST (don't repeat them; match their friendliness)
-${existing.map((c, i) => `${i + 1}. ${c.author || 'Someone'}${c.likes ? ` (${c.likes} likes)` : ''}: ${truncate(c.text, 240)}`).join('\n')}`
-    : '';
-  const human = (humanExamples || []).slice(0, 4);
-  const humanBlock = human.length
-    ? `REAL COMMENTS THAT GOT LIKES (copy the tone and rhythm, never the content)
-${human.map((c) => `- ${truncate(c.text, 220)}`).join('\n')}`
-    : '';
+  // ---- static: identical for every post, so it is cached between requests ----
+  const system = `You write replies to social media posts for ONE specific person, in their voice. Replies read like a real human typed them on their phone: warm, natural, specific to the post.
 
-  const prompt = `ABOUT THE PERSON
+ABOUT THE PERSON
 ${aboutYou(settings, voice)}
 
-THEIR PAST WRITING (match this voice)
-${examplesBlock(examples)}
+HARD RULES
+- Never invent anything about the person: no projects, companies, wallets, tokens, holdings, numbers, clients, launches or events unless they appear in ABOUT THE PERSON.
+- Never introduce products, tickers or technical terms that are not in the post itself.
+- Reply to THE POST only. The person's past writing is for voice only; never mention its topics.
+- Stay on the post's own topic. Only bring up the person's niche if the post is already about it.
+- Never use: ${BANNED.join(', ')}.
+- Talk to the author ("you"), never about them in the third person. No hashtags.
+- Plain everyday language, contractions are good, match the post's energy. No em dashes or semicolons.
 
-THE POST (${x ? 'X / Twitter' : 'LinkedIn'}) by ${post.author || 'someone'}${post.authorHeadline ? ` — ${post.authorHeadline}` : ''}
-"""
-${truncate(post.text, 2500)}
-"""
-
-WHAT KIND OF POST THIS IS
-${KIND_GUIDE[k.kind]}
-${existingBlock ? `\n${existingBlock}\n` : ''}${humanBlock ? `\n${humanBlock}\n` : ''}
-EXAMPLE OF THE TONE WE WANT (a different post, for style only)
+TONE EXAMPLE (a different post, for style only)
 Post: "Shipped our new onboarding today. Took 3 rewrites. What's the hardest thing you've rebuilt?"
-Good: "Congrats on shipping it! Third rewrite is usually the one that sticks. For me it was our settings page, rebuilt it twice."
+Good: "Congrats on shipping it! Third rewrite is usually the one that sticks."
 Good: "Onboarding is so underrated honestly. Small changes there move everything."
 Bad: "What metrics are you using to evaluate onboarding conversion across cohorts?" (too formal, ignores the mood)
 Bad: "Great post! Thanks for sharing." (generic)
 
-Write 5 replies, each a different angle:
-1. "Supportive" — warm, positive agreement or encouragement that names something specific from the post. This is the one most people would post.
-2. "${k.kind === 'question' ? 'Answer' : 'Add'}" — ${k.kind === 'question' ? 'answer the question the post asks, honestly and casually, from the person\'s point of view (use only what you know about them; if unsure, keep it general like "Same here" plus a feeling).' : 'agree and add one small, concrete point the post did not say.'}
-3. "Question" — a friendly, curious question that is easy for the author to answer.
-4. "Short" — a quick 3-12 word reaction a real person would type.
-5. "${quote}" — 1-2 sentences the person would write when sharing this with their own followers.
-${limit}
-Write in plain, everyday language. Contractions are good. Match the post's energy.
+Reply with JSON only: {"drafts":[{"angle":"...","text":"..."}]}`;
 
-Return JSON: {"drafts":[{"angle":"Supportive","text":"..."},{"angle":"${k.kind === 'question' ? 'Answer' : 'Add'}","text":"..."},{"angle":"Question","text":"..."},{"angle":"Short","text":"..."},{"angle":"${quote}","text":"..."}]}`;
+  // ---- dynamic: depends on this post ----
+  const existing = (post.comments || []).filter((c) => c.text.trim()).slice(0, 5);
+  const human = (humanExamples || []).slice(0, 3);
+  const limit = k.short
+    ? (x ? 'Under 140 characters each.' : '1-2 short sentences each.')
+    : (x ? 'Under 240 characters each.' : '1-3 sentences each, under 350 characters.');
+  const prompt = `THE PERSON'S PAST WRITING (voice only, different topics)
+${examplesBlock(examples?.slice(0, 3))}
+${human.length ? `\nREAL COMMENTS THAT GOT LIKES (tone only)\n${human.map((c) => `- ${truncate(c.text, 200)}`).join('\n')}\n` : ''}
+THE POST (${x ? 'X' : 'LinkedIn'}) by ${post.author || 'someone'}${post.authorHeadline ? `, ${truncate(post.authorHeadline, 80)}` : ''}
+"""
+${truncate(post.text, 1800)}
+"""
+${existing.length ? `\nOTHER PEOPLE'S COMMENTS (don't repeat them)\n${existing.map((c) => `- ${truncate(c.text, 200)}`).join('\n')}\n` : ''}
+${KIND_GUIDE[k.kind]}${!k.emoji ? ' No emoji.' : ''}
+${already.length ? `\nAlready suggested (write different ones):\n${already.map((d) => `- ${d.text}`).join('\n')}\n` : ''}
+Write ${angles.length} replies to THE POST:
+${angles.map((a, i) => `${i + 1}. "${a}": ${ANGLE_GUIDE[a]}`).join('\n')}
+${limit}
+Before answering, check each reply: it must not claim the person owns, holds, invested in, built or did anything that is not in ABOUT THE PERSON.
+
+Return JSON: {"drafts":[${angles.map((a) => `{"angle":"${a}","text":"..."}`).join(',')}]}`;
   return { system, prompt };
 }
 

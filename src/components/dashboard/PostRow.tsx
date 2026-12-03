@@ -10,7 +10,7 @@ import { timeAgo, useAction } from './hooks';
 
 export function PostRow({ post, settings, index = 0 }: { post: StoredPost; settings: Settings; index?: number }) {
   const [open, setOpen] = useState(false);
-  const [drafts, setDrafts] = useState<{ drafts: Draft[]; model: string } | null>(null);
+  const [drafts, setDrafts] = useState<{ drafts: Draft[]; model: string; complete?: boolean } | null>(null);
   const [edits, setEdits] = useState<Record<number, string>>({});
   const [partial, setPartial] = useState<Draft[]>([]);
   const gen = useAction(async (regenerate: boolean) => {
@@ -19,6 +19,10 @@ export function PostRow({ post, settings, index = 0 }: { post: StoredPost; setti
     const r = await stream({ kind: 'comment', postId: post.id, regenerate }, setPartial);
     setDrafts(r);
     setEdits({});
+  });
+  const more = useAction(async () => {
+    const r = await stream({ kind: 'comment', postId: post.id, mode: 'more' }, (partial) => setDrafts((d) => (d ? { ...d, drafts: partial } : d)));
+    setDrafts(r);
   });
   const hot = post.score >= settings.hotThreshold;
 
@@ -155,6 +159,9 @@ export function PostRow({ post, settings, index = 0 }: { post: StoredPost; setti
                     })}
                   </div>
                   <div className="mt-3 flex items-center gap-3">
+                    {!drafts.complete && (
+                      <Button onClick={() => more.run()} busy={more.busy}>More angles</Button>
+                    )}
                     <Button variant="ghost" onClick={() => gen.run(true)}><RotateCcw size={14} /> Regenerate</Button>
                     <span className="font-mono text-[11px] text-ink-3">{drafts.model} · written on this Mac</span>
                   </div>

@@ -230,3 +230,15 @@ describe('postKind', () => {
     expect(postKind('Monday energy.').kind).toBe('casual');
   });
 });
+
+describe('dropInventions', () => {
+  it('removes made-up holdings but keeps real reactions', async () => {
+    const { dropInventions } = await import('@/lib/text');
+    expect(dropInventions("I've got $100,000 in Zephyr - what a great day to be invested! Mine is full of it too.")).toBe('Mine is full of it too.');
+    expect(dropInventions('My wallet is full of ALGO. Same here though.')).toBe('Same here though.');
+    expect(dropInventions('Same here, my Zephyr wallet is mostly used for agents.')).toBe('');
+    expect(dropInventions('I have to agree with this. I have seen it too.')).toBe('I have to agree with this. I have seen it too.');
+    expect(dropInventions("I've got 500 ALGO staked. Nice post.")).toBe('Nice post.');
+    expect(dropInventions('Same here, my timeline is all Zephyr lately.')).toBe('Same here, my timeline is all Zephyr lately.');
+  });
+});

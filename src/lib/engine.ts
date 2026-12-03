@@ -89,8 +89,8 @@ export async function rescoreAll() {
 
 type Partial = (drafts: Draft[]) => void;
 /** Bump when the comment prompt changes, so drafts written with an older one are rewritten. */
-const COMMENT_PROMPT_V = 3;
-interface InFlight { promise: Promise<{ drafts: Draft[]; model: string; usedComments?: number }>; listeners: Set<Partial>; last: Draft[]; background: boolean; ctrl: AbortController }
+const COMMENT_PROMPT_V = 4;
+interface InFlight { promise: Promise<CommentResult>; listeners: Set<Partial>; last: Draft[]; background: boolean; ctrl: AbortController }
 const inFlight = new Map<string, InFlight>();
 let lastInteractive = 0;
 
@@ -98,7 +98,7 @@ function cleanDrafts(raw: { angle?: string; text?: string }[]): Draft[] {
   return raw
     .filter((d) => d && typeof d.text === 'string' && d.text.trim())
     .map((d) => ({ angle: String(d.angle || 'Draft'), text: humanizeComment(String(d.text).trim()) }))
-    .filter((d) => d.text.length > 1)
+    .filter((d) => d.text.length > 3 && d.text.toLowerCase() !== d.angle.toLowerCase())
     .slice(0, 5);
 }
 
@@ -113,58 +113,82 @@ async function humanExamplesFor(post: Pick<StoredPost, 'text' | 'platform'>) {
     .map(({ c }) => ({ text: c.text, likes: c.likes }));
 }
 
-export async function suggestComments(postId: string, { regenerate = false, post: given, onPartial, background = false }: {
-  regenerate?: boolean; post?: ScrapedPost; onPartial?: Partial; background?: boolean;
-} = {}): Promise<{ drafts: Draft[]; model: string; usedComments?: number }> {
+export interface CommentResult { drafts: Draft[]; model: string; usedComments?: number; complete?: boolean }
+
+/**
+ * Comment drafts. `quick` (default) writes the two best replies fast; `more` adds the other angles
+ * to what's cached. Background calls (draft-ahead) give way to anything you ask for.
+ */
+export async function suggestComments(postId: string, { regenerate = false, post: given, onPartial, background = false, mode = 'quick' }: {
+  regenerate?: boolean; post?: ScrapedPost; onPartial?: Partial; background?: boolean; mode?: 'quick' | 'more';
+} = {}): Promise<CommentResult> {
   const key = `comment:${postId}`;
+  const flightKey = `${key}:${mode}`;
   if (!background) lastInteractive = Date.now();
-  if (!regenerate) {
-    const cached = await db.suggestions.get(key);
-    if (cached?.drafts?.length && cached.v === COMMENT_PROMPT_V) return { drafts: cached.drafts, model: cached.model, usedComments: cached.usedComments ?? 0 };
-    const running = inFlight.get(key);
+  const cached = await db.suggestions.get(key);
+  const fresh = cached?.drafts?.length && cached.v === COMMENT_PROMPT_V ? cached : undefined;
+
+  if (mode === 'quick' && !regenerate) {
+    if (fresh) return { drafts: fresh.drafts!, model: fresh.model, usedComments: fresh.usedComments ?? 0, complete: !!fresh.complete };
+    const running = inFlight.get(flightKey);
     if (running) {
-      // Already being written (often by draft-ahead): join it and see its words as they arrive.
-      if (onPartial) { running.listeners.add(onPartial); if (running.last.length) onPartial(running.last); }
-      running.background = running.background && background;
-      return running.promise.finally(() => onPartial && running.listeners.delete(onPartial));
+      if (running.background && !background && !running.last.length) {
+        // Draft-ahead started this but hasn't written anything yet: the fast model will beat it.
+        running.ctrl.abort();
+      } else {
+        if (onPartial) { running.listeners.add(onPartial); if (running.last.length) onPartial(running.last); }
+        running.background = running.background && background;
+        return running.promise.finally(() => onPartial && running.listeners.delete(onPartial));
+      }
     }
   }
+  if (mode === 'more') {
+    if (fresh?.complete) return { drafts: fresh.drafts!, model: fresh.model, usedComments: fresh.usedComments ?? 0, complete: true };
+    const running = inFlight.get(flightKey);
+    if (running) return running.promise;
+  }
+
   const stored = await db.posts.get(postId);
   const post = stored ? { ...stored, comments: given?.comments?.length ? given.comments : stored.comments } : given;
   if (!post) throw new Error('This post is no longer in memory. Scroll past it again and retry.');
+  const base = mode === 'more' ? (fresh?.drafts ?? []) : [];
 
   // Something you asked for goes first: stop background drafts and put them back in the queue.
   if (!background) {
     for (const [k, f] of inFlight) {
-      if (f.background && k !== key) { f.ctrl.abort(); prefetchQueue.unshift(k.slice('comment:'.length)); }
+      if (f.background && k !== flightKey) { f.ctrl.abort(); prefetchQueue.unshift(k.slice('comment:'.length, k.lastIndexOf(':'))); }
     }
   }
   const entry: InFlight = { promise: null as any, listeners: new Set(onPartial ? [onPartial] : []), last: [], background, ctrl: new AbortController() };
   entry.promise = (async () => {
     const s = await getSettings();
-    const [voice, examples, humanExamples] = await Promise.all([getVoice(), retrieveExamples(s, post.text), humanExamplesFor(post)]);
+    const [voice, examples, humanExamples] = await Promise.all([getVoice(), retrieveExamples(s, post.text, 3), humanExamplesFor(post)]);
     const { data, model } = await completeJSON<{ drafts: Draft[] }>(s, {
-      ...commentPrompt({ settings: s, voice, examples, post, humanExamples }),
+      ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: base }),
+      // Always the comment model, also for draft-ahead: on a 16 GB Mac Ollama holds only one large
+      // model, so drafting ahead with a different one would evict the model you're about to need.
       purpose: 'fast',
       signal: entry.ctrl.signal,
       onText: (soFar) => {
         const items = partialItems(soFar);
         if (!items.length) return;
-        entry.last = items.map((d) => ({ angle: d.angle, text: d.text }));
+        entry.last = [...base, ...items.map((d) => ({ angle: d.angle, text: d.text }))];
         entry.listeners.forEach((l) => l(entry.last));
       },
     });
-    const drafts = cleanDrafts(Array.isArray(data.drafts) ? data.drafts : []);
-    if (!drafts.length) throw new Error('The model did not return any drafts. Try again.');
+    const added = cleanDrafts(Array.isArray(data.drafts) ? data.drafts : []);
+    if (!added.length) throw new Error('The model did not return any drafts. Try again.');
+    const drafts = [...base, ...added].slice(0, 6);
     const usedComments = post.comments?.length ?? 0;
-    await db.suggestions.put({ key, createdAt: Date.now(), model, drafts, usedComments, v: COMMENT_PROMPT_V });
-    return { drafts, model, usedComments };
+    const complete = mode === 'more';
+    await db.suggestions.put({ key, createdAt: Date.now(), model, drafts, usedComments, v: COMMENT_PROMPT_V, complete });
+    return { drafts, model, usedComments, complete };
   })();
-  inFlight.set(key, entry);
+  inFlight.set(flightKey, entry);
   try {
     return await entry.promise;
   } finally {
-    inFlight.delete(key);
+    if (inFlight.get(flightKey) === entry) inFlight.delete(flightKey);
   }
 }
 
@@ -177,7 +201,7 @@ export async function prefetchHot(results: Record<string, ScoreResult>) {
   if (!s.prefetch || s.paused) return;
   const hot = Object.entries(results).filter(([, r]) => r.hot && !r.mine).sort((a, b) => b[1].score - a[1].score).map(([id]) => id);
   for (const id of hot) {
-    if (prefetchQueue.includes(id) || inFlight.has(`comment:${id}`)) continue;
+    if (prefetchQueue.includes(id) || inFlight.has(`comment:${id}:quick`)) continue;
     if ((await db.suggestions.get(`comment:${id}`))?.v === COMMENT_PROMPT_V) continue;
     prefetchQueue.push(id);
   }

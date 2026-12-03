@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { X, Copy, Check, RotateCcw, ExternalLink, Sparkles, ThumbsDown, BookOpenText, Pause } from 'lucide-react';
 import { send, stream } from '@/lib/messages';
+import { commentAngles } from '@/lib/prompts';
 import type { Draft } from '@/lib/types';
 import { setState, useContentState } from './store';
 
 type Load =
   | { s: 'idle' }
   | { s: 'loading'; partial: Draft[] }
-  | { s: 'ready'; drafts: Draft[]; model: string; usedComments: number }
+  | { s: 'ready'; drafts: Draft[]; model: string; usedComments: number; complete: boolean }
   | { s: 'error'; message: string; help?: string };
 
 export function Panel({ learnFromPage }: { learnFromPage: () => Promise<{ added: number }> }) {
@@ -29,10 +30,27 @@ export function Panel({ learnFromPage }: { learnFromPage: () => Promise<{ added:
       const r = await stream({ kind: 'comment', postId: st.post.id, regenerate, post: st.post.scraped }, (partial) => {
         if (id === reqId.current) setLoad({ s: 'loading', partial });
       });
-      if (id === reqId.current) setLoad({ s: 'ready', drafts: r.drafts, model: r.model, usedComments: r.usedComments ?? 0 });
+      if (id === reqId.current) setLoad({ s: 'ready', drafts: r.drafts, model: r.model, usedComments: r.usedComments ?? 0, complete: !!r.complete });
     } catch (e: any) {
       if (id === reqId.current) setLoad({ s: 'error', message: e.message, help: e.help });
     }
+  }
+
+  const [moreBusy, setMoreBusy] = useState(false);
+  /** Write the remaining angles (question, short, repost...) on top of the quick pair. */
+  async function more() {
+    if (!st.post || load.s !== 'ready') return;
+    const id = reqId.current;
+    setMoreBusy(true);
+    try {
+      const r = await stream({ kind: 'comment', postId: st.post.id, mode: 'more', post: st.post.scraped }, (partial) => {
+        if (id === reqId.current) setLoad((l) => (l.s === 'ready' ? { ...l, drafts: partial } : l));
+      });
+      if (id === reqId.current) setLoad({ s: 'ready', drafts: r.drafts, model: r.model, usedComments: r.usedComments ?? 0, complete: true });
+    } catch (e: any) {
+      if (id === reqId.current) setLoad({ s: 'error', message: e.message, help: e.help });
+    }
+    setMoreBusy(false);
   }
 
   useEffect(() => {
@@ -166,6 +184,11 @@ export function Panel({ learnFromPage }: { learnFromPage: () => Promise<{ added:
                   </div>
                 </motion.article>
               ))}
+              {load.s === 'ready' && !load.complete && (
+                <button className="fr-more" onClick={more} disabled={moreBusy}>
+                  {moreBusy ? <><Sparkles size={13} /> Writing more…</> : <><Sparkles size={13} /> More: {commentAngles(st.post.platform, st.post.text, 'more').map((x) => x.toLowerCase().replace(' with your take', '')).join(', ')}</>}
+                </button>
+              )}
             </section>
 
             <footer className="fr-foot">

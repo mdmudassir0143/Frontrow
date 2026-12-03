@@ -310,13 +310,24 @@ function CommentsBlock({ platform, threshold }: { platform: Platform; threshold:
 
 function CommentRow({ post, hot, defaultOpen = false }: { post: StoredPost; hot: boolean; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
-  const [state, setState] = useState<{ s: 'idle' } | { s: 'loading'; partial: Draft[] } | { s: 'ready'; drafts: Draft[] } | { s: 'error'; msg: string }>({ s: 'idle' });
+  const [state, setState] = useState<{ s: 'idle' } | { s: 'loading'; partial: Draft[] } | { s: 'ready'; drafts: Draft[]; complete?: boolean; more?: boolean } | { s: 'error'; msg: string }>({ s: 'idle' });
 
   async function load(regenerate = false) {
     setState({ s: 'loading', partial: [] });
     try {
       const r = await stream({ kind: 'comment', postId: post.id, regenerate }, (partial) => setState({ s: 'loading', partial }));
-      setState({ s: 'ready', drafts: r.drafts });
+      setState({ s: 'ready', drafts: r.drafts, complete: r.complete });
+    } catch (e: any) {
+      setState({ s: 'error', msg: e.message });
+    }
+  }
+
+  async function loadMore() {
+    if (state.s !== 'ready') return;
+    setState({ ...state, more: true });
+    try {
+      const r = await stream({ kind: 'comment', postId: post.id, mode: 'more' }, (partial) => setState({ s: 'ready', drafts: partial, more: true }));
+      setState({ s: 'ready', drafts: r.drafts, complete: true });
     } catch (e: any) {
       setState({ s: 'error', msg: e.message });
     }
@@ -370,7 +381,7 @@ function CommentRow({ post, hot, defaultOpen = false }: { post: StoredPost; hot:
               ))}
               {state.s === 'loading' && state.partial.length === 0 && (
                 <div className="grid gap-2 py-1"><div className="skeleton h-3 w-11/12" /><div className="skeleton h-3 w-4/5" /><div className="skeleton h-3 w-2/3" />
-                  <p className="text-[11.5px] text-ink-3">Writing 5 ways to engage, in your voice…</p></div>
+                  <p className="text-[11.5px] text-ink-3">Writing replies in your voice…</p></div>
               )}
               {state.s === 'error' && <p className="text-[12px] text-err">{state.msg}</p>}
               {state.s === 'ready' && state.drafts.map((d, i) => (
@@ -386,6 +397,11 @@ function CommentRow({ post, hot, defaultOpen = false }: { post: StoredPost; hot:
                   </div>
                 </div>
               ))}
+              {state.s === 'ready' && !state.complete && (
+                <button onClick={loadMore} disabled={state.more} className="h-7 rounded-[8px] border border-rule text-[11.5px] font-medium text-ink-2 hover:border-ink-3 hover:text-ink disabled:opacity-60">
+                  {state.more ? 'Writing more…' : 'More angles'}
+                </button>
+              )}
               {(state.s === 'ready' || state.s === 'error') && (
                 <button onClick={() => load(true)} className="inline-flex items-center gap-1 justify-self-start text-[11.5px] text-ink-3 hover:text-ink">
                   <RotateCcw size={11} /> Regenerate

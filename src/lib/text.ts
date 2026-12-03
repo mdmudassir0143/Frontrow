@@ -107,11 +107,26 @@ export function scrubCliches(text: string): string {
 
 /** Comments: remove the punctuation habits that make text read as machine-written. */
 export function humanizeComment(text: string): string {
-  return scrubCliches(text)
+  return dropInventions(scrubCliches(text))
     .replace(/\s*—\s*/g, ', ')
     .replace(/\s+–\s+/g, ', ')
     .replace(/;\s+/g, '. ')
     .replace(/(\s#\w+)+\s*$/g, '')
     .replace(/,\s*,/g, ',')
     .trim();
+}
+
+/** First-person claims a small model tends to make up: money, tokens, holdings, investments. */
+const MADE_UP = new RegExp([
+  // "I have / I've got / I own ..." only when it's about money or holdings
+  String.raw`\b(I'?ve got|I have|I own|I hold|I bought|I invested|I'?m (invested|holding|all in))\b[^.!?]{0,30}(\$|\d|\btokens?\b|\bcoins?\b|\bbags?\b|\bwallet\b|\bportfolio\b|\bshares\b|\bstake\b|\bposition\b)`,
+  String.raw`\bmy (?:[\w$-]+\s+){0,2}(wallet|portfolio|bags?|holdings|tokens|coins|investments?|position)\b`,
+  String.raw`\b(I|my)\b[^.!?]{0,40}(\$\s?\d[\d,.]*\s?[kKmM]?|\d[\d,.]*\s?(tokens|coins|ALGO|BTC|ETH|SOL)\b)`,
+].join('|'), 'i');
+
+/** Drop sentences that make claims about the person that came from nowhere. Keeps the rest. */
+export function dropInventions(text: string): string {
+  const parts = text.split(/(?<=[.!?])\s+/);
+  const kept = parts.filter((p) => !MADE_UP.test(p));
+  return kept.join(' ').trim();
 }

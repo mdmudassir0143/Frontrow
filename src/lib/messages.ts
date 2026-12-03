@@ -21,7 +21,7 @@ export interface ResponseMap {
   'posts:seen': Record<string, ScoreResult>;
   'event': { ok?: boolean; paused?: boolean };
   'own:samples': { added: number };
-  'suggest:comment': { drafts: Draft[]; model: string; usedComments?: number };
+  'suggest:comment': { drafts: Draft[]; model: string; usedComments?: number; complete?: boolean };
   'post:focus': { ok: true };
   'post:custom': CustomPostResult;
   'ideas:generate': { ideas: PostIdea[]; model: string };
@@ -44,7 +44,7 @@ export async function send<T extends Request['type']>(msg: Extract<Request, { ty
 // ----- streaming over a port: words show up as the model writes them -----
 
 export type StreamRequest =
-  | { kind: 'comment'; postId: string; regenerate?: boolean; post?: ScrapedPost }
+  | { kind: 'comment'; postId: string; regenerate?: boolean; post?: ScrapedPost; mode?: 'quick' | 'more' }
   | { kind: 'custom'; req: CustomPostRequest };
 export type StreamMessage =
   | { type: 'partial'; items: Draft[] }
