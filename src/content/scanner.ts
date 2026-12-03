@@ -1,0 +1,241 @@
+// Watches the feed passively: finds posts, scores them, tracks dwell and the user's own clicks.
+// It never clicks, types, or sends anything to LinkedIn / X.
+import type { Adapter } from './adapter';
+import { send } from '@/lib/messages';
+import type { ScoreResult } from '@/lib/engine';
+import type { ScrapedPost, Settings } from '@/lib/types';
+import { getState, setState } from './store';
+import { pageIsDark } from './theme';
+
+const ATTR = 'data-frontrow';
+const DWELL_MIN = 3;     // seconds before a pause counts as interest
+const SKIP_MAX = 0.8;    // seconds: faster than this is a skip
+
+interface Tracked { post: ScrapedPost; el: HTMLElement; result?: ScoreResult; visibleSince: number | null; total: number; dwellSent: boolean; skipSent: boolean }
+
+export function startScanner(adapter: Adapter, settings: Settings) {
+  const tracked = new Map<string, Tracked>();
+  const byEl = new WeakMap<HTMLElement, string>();
+
+  // ----- dwell -----
+  const io = new IntersectionObserver((entries) => {
+    const now = performance.now();
+    for (const e of entries) {
+      const id = byEl.get(e.target as HTMLElement);
+      const t = id ? tracked.get(id) : undefined;
+      if (!t) continue;
+      if (e.isIntersecting && e.intersectionRatio >= 0.5) {
+        t.visibleSince ??= now;
+      } else if (t.visibleSince != null) {
+        const secs = (now - t.visibleSince) / 1000;
+        t.visibleSince = null;
+        t.total += secs;
+        flushDwell(t, secs);
+      }
+    }
+  }, { threshold: [0, 0.5] });
+
+  function flushDwell(t: Tracked, lastStretch: number) {
+    if (getState().paused || t.result?.mine) return;
+    if (!t.dwellSent && t.total >= DWELL_MIN) {
+      t.dwellSent = true;
+      event({ type: 'dwell', postId: t.post.id, seconds: Math.round(t.total * 10) / 10 });
+    } else if (!t.skipSent && !t.dwellSent && lastStretch < SKIP_MAX && t.total < SKIP_MAX) {
+      t.skipSent = true;
+      event({ type: 'skip', postId: t.post.id });
+    }
+  }
+
+  function event(ev: Parameters<typeof send<'event'>>[0]['event']) {
+    send({ type: 'event', event: { platform: adapter.platform, ...ev } }).catch(() => {});
+  }
+
+  // ----- on-demand suggestions for the post you're engaging with -----
+  let autoPath = '';
+  const toPanel = (p: ScrapedPost, r: ScoreResult) => ({
+    id: p.id, platform: p.platform, author: p.author, text: p.text, url: p.url, score: r.score, reasons: r.reasons, scraped: p,
+  });
+
+  /** Open the drafts panel for a post. `auto` = triggered by what you did, not the badge. */
+  async function openFor(el: HTMLElement | null, auto = true) {
+    if (!el || (auto && !settings.autoSuggest)) return;
+    const post = adapter.extract(el);
+    if (!post) return;
+    post.comments = adapter.comments(el);
+    const cur = getState();
+    if (cur.panelOpen && cur.post?.id === post.id) {
+      // Same post, but comments loaded since: keep them for Regenerate.
+      if ((post.comments?.length ?? 0) > (cur.post.scraped?.comments?.length ?? 0)) {
+        setState({ post: { ...cur.post, scraped: { ...(cur.post.scraped ?? post), comments: post.comments } } });
+      }
+      return;
+    }
+    let r = tracked.get(post.id)?.result;
+    try {
+      const res = await send({ type: 'posts:seen', posts: [post] });
+      r = res[post.id] ?? r;
+    } catch { return; }
+    if (!r || r.mine) return;
+    setState({ panelOpen: true, post: toPanel(post, r) });
+    send({ type: 'post:focus', postId: post.id, platform: post.platform }).catch(() => {});
+  }
+
+  document.addEventListener('focusin', (e) => {
+    const t = e.target as HTMLElement | null;
+    if (!t || !(t.isContentEditable || t.tagName === 'TEXTAREA')) return;
+    if (t.closest('[data-frontrow-badge], frontrow-ui')) return;
+    const postEl = adapter.postOf(t);
+    // The comment list loads alongside the box; wait for it so drafts can read what others said.
+    if (postEl) setTimeout(() => openFor(postEl), 1200);
+  }, true);
+
+  // ----- scanning -----
+  let pending = false;
+  function schedule() {
+    if (pending) return;
+    pending = true;
+    setTimeout(() => { pending = false; scan(); }, 600);
+  }
+
+  async function scan() {
+    const fresh: Tracked[] = [];
+    for (const el of adapter.findPosts()) {
+      const known = byEl.get(el);
+      const post = adapter.extract(el);
+      if (!post) continue;
+      if (known === post.id) {
+        // Re-ingest occasionally so metric history (velocity) grows.
+        const t = tracked.get(post.id)!;
+        if (t.post.metrics.likes !== post.metrics.likes || t.post.metrics.comments !== post.metrics.comments) {
+          t.post = post;
+          fresh.push(t);
+        }
+        continue;
+      }
+      const t: Tracked = tracked.get(post.id) ?? { post, el, visibleSince: null, total: 0, dwellSent: false, skipSent: false };
+      t.el = el;
+      t.post = post;
+      tracked.set(post.id, t);
+      byEl.set(el, post.id);
+      el.setAttribute(ATTR, post.id);
+      io.observe(el);
+      fresh.push(t);
+    }
+    if (fresh.length) {
+      try {
+        const results = await send({ type: 'posts:seen', posts: fresh.map((t) => t.post) });
+        for (const t of fresh) {
+          t.result = results[t.post.id];
+          if (t.result) renderBadge(t);
+        }
+      } catch { /* extension reloaded; ignore */ }
+    }
+    document.documentElement.setAttribute('data-frontrow-posts', String(tracked.size));
+    const focused = adapter.focusedPost();
+    if (focused && autoPath !== location.pathname) {
+      autoPath = location.pathname;
+      openFor(focused);
+    }
+    if (getState().ownPage) {
+      setState({ ownPostsOnPage: [...tracked.values()].filter((t) => t.el.isConnected && isOwnCandidate(t)).length });
+    }
+  }
+
+  function isOwnCandidate(t: Tracked) {
+    return t.result?.mine || (getState().ownPage && !t.post.authorHandle);
+  }
+
+  // ----- badges -----
+  function renderBadge(t: Tracked) {
+    const r = t.result!;
+    t.el.querySelector(':scope [data-frontrow-badge]')?.remove();
+    if (r.mine) return;
+    const anchor = adapter.badgeAnchor(t.el);
+    if (!anchor) return;
+    const host = document.createElement('span');
+    host.setAttribute('data-frontrow-badge', '');
+    host.style.cssText = 'display:inline-flex;margin:4px 0 0 8px;vertical-align:middle;position:relative;z-index:2;';
+    const root = host.attachShadow({ mode: 'open' });
+    const hot = r.hot;
+    root.innerHTML = `
+      <style>
+        button{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px 0 7px;border-radius:999px;
+          font:500 11.5px/1 'Frontrow Plex Sans',-apple-system,BlinkMacSystemFont,system-ui,sans-serif;letter-spacing:0;
+          transition:transform .15s ease, background-color .15s ease, box-shadow .15s ease}
+        button:hover{transform:translateY(-1px)}
+        button:focus-visible{outline:2px solid #D9480F;outline-offset:2px}
+        .hot{background:#D9480F;color:#fff;box-shadow:0 1px 0 rgba(0,0,0,.08),0 4px 14px -6px rgba(217,72,15,.6)}
+        .hot:hover{background:#C13F0C}
+        .cool{background:rgba(134,137,146,.13);color:#4A4D55}
+        .cool:hover{background:rgba(134,137,146,.22);color:#16171A}
+        .n{font:500 11px/1 'Frontrow Plex Mono',ui-monospace,'SF Mono',Menlo,monospace;font-variant-numeric:tabular-nums}
+        .dot{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.9}
+        .dark.cool{background:rgba(236,237,239,.1);color:#A8ABB2}.dark.cool:hover{background:rgba(236,237,239,.16);color:#ECEDEF}
+        .dark.hot{background:#FF7A45;color:#1A0B04}
+      </style>
+      <button class="${hot ? 'hot' : 'cool'}${pageIsDark() ? ' dark' : ''}" title="${r.reasons.join(' · ') || 'Draft a comment'}">
+        <span class="dot"></span><span class="n">${r.score}</span><span>${hot ? 'Worth a comment' : 'Suggest'}</span>
+      </button>`;
+    root.querySelector('button')!.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setState({ panelOpen: true, post: toPanel({ ...t.post, comments: adapter.comments(t.el) }, r) });
+      send({ type: 'post:focus', postId: t.post.id, platform: t.post.platform }).catch(() => {});
+    });
+    const before = adapter.badgeBefore?.(t.el);
+    if (before && before.parentElement === anchor) {
+      host.style.margin = '2px 0 6px 16px';
+      host.style.display = 'flex';
+      host.style.width = 'fit-content';
+      anchor.insertBefore(host, before);
+    } else anchor.appendChild(host);
+  }
+
+  // ----- the user's own clicks (likes, comments, reposts...) -----
+  document.addEventListener('click', (e) => {
+    const target = e.target as Element | null;
+    if (!target || target.closest('[data-frontrow-badge]')) return;
+    const sig = adapter.classifyClick(target);
+    if (!sig) return;
+    if (getState().paused) {
+      if (sig.type === 'expand' || sig.type === 'open') setTimeout(() => openFor(sig.postEl), 350);
+      return;
+    }
+    let postId = sig.postEl?.getAttribute(ATTR) || undefined;
+    if (!postId && sig.postEl) {
+      const p = adapter.extract(sig.postEl);
+      if (p) { postId = p.id; send({ type: 'posts:seen', posts: [p] }).catch(() => {}); }
+    }
+    if (sig.type === 'comment' && !sig.text) return;
+    event({ type: sig.type, postId, text: sig.text, url: postId ? tracked.get(postId)?.post.url : location.href });
+    // Expanding a post or clicking Comment means you're reading it closely: offer drafts.
+    if (sig.type === 'expand' || sig.type === 'open') {
+      const el = sig.postEl;
+      // Clicking Comment loads the comment list; give it a moment so drafts can read it.
+      setTimeout(() => openFor(el), sig.type === 'expand' ? 350 : 1200);
+    }
+  }, true);
+
+  // ----- learn from own pages -----
+  async function learnFromPage() {
+    const samples = [...tracked.values()]
+      .filter((t) => t.el.isConnected && isOwnCandidate(t))
+      .map((t) => ({ platform: adapter.platform, kind: 'post' as const, text: t.post.text, source: t.post.url }));
+    return send({ type: 'own:samples', samples });
+  }
+
+  function checkOwnPage() {
+    const own = adapter.isOwnPage(settings);
+    if (own !== getState().ownPage) setState({ ownPage: own });
+  }
+
+  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+  let lastPath = location.pathname;
+  setInterval(() => {
+    if (location.pathname !== lastPath) { lastPath = location.pathname; checkOwnPage(); schedule(); }
+  }, 1000);
+  checkOwnPage();
+  scan();
+
+  return { learnFromPage, updateSettings(s: Settings) { settings = s; checkOwnPage(); } };
+}

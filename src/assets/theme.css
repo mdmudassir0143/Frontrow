@@ -1,0 +1,88 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/ibm-plex-sans/wght.css';
+@import '@fontsource-variable/ibm-plex-sans/wght-italic.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+
+/* Graphite: neutral, quiet surfaces; one signal colour reserved for "worth your time". */
+@theme {
+  --color-paper: #f7f7f5;
+  --color-surface: #ffffff;
+  --color-sunk: #efefec;
+  --color-ink: #16171a;
+  --color-ink-2: #4a4d55;
+  --color-ink-3: #868992;
+  --color-rule: #e3e3df;
+  --color-ember: #d9480f;
+  --color-ember-ink: #ffffff;
+  --color-ember-soft: #fcebe2;
+  --color-moss: #2f7a4f;
+  --color-moss-soft: #e3f1e8;
+  --color-amber: #a86400;
+  --color-amber-soft: #fbf0dc;
+  --color-err: #c0392b;
+  --color-err-soft: #fbe5e2;
+  --color-linkedin: #0a66c2;
+
+  --font-sans: 'IBM Plex Sans Variable', 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-display: 'IBM Plex Sans Variable', 'IBM Plex Sans', -apple-system, system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+
+  --ease-out-soft: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-paper: #111214;
+    --color-surface: #18191c;
+    --color-sunk: #0c0d0f;
+    --color-ink: #ecedef;
+    --color-ink-2: #a8abb2;
+    --color-ink-3: #6e717a;
+    --color-rule: #27292d;
+    --color-ember: #ff7a45;
+    --color-ember-ink: #1a0b04;
+    --color-ember-soft: #34190d;
+    --color-moss: #6cc391;
+    --color-moss-soft: #13261b;
+    --color-amber: #e6a84a;
+    --color-amber-soft: #2e2210;
+    --color-err: #f0857a;
+    --color-err-soft: #331614;
+  }
+}
+
+@layer base {
+  html { color-scheme: light dark; }
+  body {
+    @apply bg-paper text-ink font-sans antialiased;
+    font-size: 14px;
+    text-rendering: optimizeLegibility;
+  }
+  ::selection { background: var(--color-ember-soft); color: var(--color-ink); }
+  :focus-visible { outline: 2px solid var(--color-ember); outline-offset: 2px; border-radius: 6px; }
+  input, textarea, select { font: inherit; }
+}
+
+@layer components {
+  .font-display { font-weight: 600; letter-spacing: -0.022em; }
+}
+
+@utility kicker {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-ink-3);
+}
+
+@utility tabular { font-variant-numeric: tabular-nums; }
+
+@keyframes shimmer { 50% { opacity: 0.5; } }
+.skeleton { animation: shimmer 1.4s ease-in-out infinite; background: var(--color-rule); border-radius: 6px; }
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+
+.caret { display: inline-block; width: 7px; height: 1em; margin-left: 2px; vertical-align: -0.15em; background: var(--color-ember); animation: caret-blink 1s steps(2) infinite; }
+@keyframes caret-blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .caret { animation: none; } }

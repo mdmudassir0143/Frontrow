@@ -1,0 +1,117 @@
+// Lightweight text utilities: topic extraction and similarity without any model.
+
+const STOP = new Set(`a about above after again against all also am an and any are aren't as at be because been before being
+below between both but by can can't cannot could couldn't did didn't do does doesn't doing don't down during each few for from
+further had hadn't has hasn't have haven't having he he'd he'll he's her here here's hers herself him himself his how how's i i'd
+i'll i'm i've if in into is isn't it it's its itself let's me more most mustn't my myself no nor not of off on once only or other
+ought our ours ourselves out over own same shan't she she'd she'll she's should shouldn't so some such than that that's the their
+theirs them themselves then there there's these they they'd they'll they're they've this those through to too under until up very
+was wasn't we we'd we'll we're we've were weren't what what's when when's where where's which while who who's whom why why's with
+won't would wouldn't you you'd you'll you're you've your yours yourself yourselves just like get got really will one two new also
+now even much many make made way well still back time year years day days today thing things lot going go know think see want
+need people work use using used every via amp rt yes yeah lol ok okay thanks thank post posts share sharing comment comments
+following follow repost reposted more show less translation translate`.split(/\s+/));
+
+export function normalize(text = ''): string {
+  return text
+    .toLowerCase()
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/@[\w_]+/g, ' ')
+    .replace(/[^\p{L}\p{N}#+\s'-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function tokenize(text = ''): string[] {
+  return normalize(text)
+    .split(' ')
+    .map((w) => w.replace(/^['#-]+|['-]+$/g, ''))
+    .filter((w) => w.length > 2 && !STOP.has(w) && !/^\d+$/.test(w));
+}
+
+/**
+ * Up to `max` topic keywords: hashtags first, then frequent words and bigrams.
+ * Good enough to build an interest profile with no model installed.
+ */
+export function extractTopics(text = '', max = 8): string[] {
+  const tags = [...text.matchAll(/#([\p{L}\p{N}_]{2,40})/gu)].map((m) => m[1].toLowerCase());
+  const words = tokenize(text);
+  const freq = new Map<string, number>();
+  for (const w of words) freq.set(w, (freq.get(w) || 0) + 1);
+  for (let i = 0; i < words.length - 1; i++) {
+    const bg = `${words[i]} ${words[i + 1]}`;
+    freq.set(bg, (freq.get(bg) || 0) + 1.5);
+  }
+  for (const t of tags) freq.set(t, (freq.get(t) || 0) + 3);
+  const ranked = [...freq.entries()]
+    .filter(([w, n]) => n >= 2 || tags.includes(w) || (!w.includes(' ') && w.length > 6))
+    .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
+    .map(([w]) => w);
+  const out: string[] = [];
+  for (const w of ranked) {
+    if (out.some((o) => o.split(' ').includes(w) || w.split(' ').includes(o))) continue;
+    out.push(w);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+export function jaccard(a: string[], b: string[]): number {
+  const A = new Set(a), B = new Set(b);
+  if (!A.size || !B.size) return 0;
+  let inter = 0;
+  for (const x of A) if (B.has(x)) inter++;
+  return inter / (A.size + B.size - inter);
+}
+
+export function cosine(a?: number[], b?: number[]): number {
+  if (!a || !b || a.length !== b.length) return 0;
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+  return na && nb ? dot / Math.sqrt(na * nb) : 0;
+}
+
+export function textSimilarity(a = '', b = ''): number {
+  return jaccard(tokenize(a), tokenize(b));
+}
+
+export function truncate(s = '', n = 200): string {
+  return s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s;
+}
+
+export function countEmoji(s = ''): number {
+  return (s.match(/\p{Extended_Pictographic}/gu) || []).length;
+}
+
+export function hashText(s: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36);
+}
+
+const CLICHES = /\b(game[- ]?changer|let me tell you|stay tuned|great post|thanks for sharing|so insightful|couldn'?t agree more|in today'?s fast[- ]paced world|delve|a revelation)\b/i;
+
+/** Drop whole sentences that lean on a cliché; small models use them even when told not to. */
+export function scrubCliches(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => {
+      const parts = line.split(/(?<=[.!?])\s+/);
+      const kept = parts.filter((p) => !CLICHES.test(p));
+      return kept.length || !line.trim() ? kept.join(' ') : line; // never blank a line made only of a cliché hook
+    })
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** Comments: remove the punctuation habits that make text read as machine-written. */
+export function humanizeComment(text: string): string {
+  return scrubCliches(text)
+    .replace(/\s*—\s*/g, ', ')
+    .replace(/\s+–\s+/g, ', ')
+    .replace(/;\s+/g, '. ')
+    .replace(/(\s#\w+)+\s*$/g, '')
+    .replace(/,\s*,/g, ',')
+    .trim();
+}

@@ -1,0 +1,204 @@
+import type { Adapter, ClickSignal } from './adapter';
+import { parseCount, parseRelative, txt } from './adapter';
+import type { PostComment, ScrapedPost } from '@/lib/types';
+import { linkedinSlug } from '@/lib/identity';
+
+// LinkedIn ships two feeds: the classic one (data-urn, readable class names) and the newer
+// server-driven one (obfuscated classes, componentkey + data-testid). We support both, and fall
+// back to a structural guess (a card holding exactly one "Comment" button) if both change again.
+const NEW_CARD = '[componentkey^="expanded"][componentkey*="FeedType_"]';
+const OLD_CARD = 'div[data-urn^="urn:li:activity:"], div[data-id^="urn:li:activity:"], div[data-urn^="urn:li:aggregate"], div[data-urn^="urn:li:ugcPost:"]';
+
+const SEL = {
+  text: '[data-testid="expandable-text-box"], .update-components-text, .feed-shared-update-v2__description, .feed-shared-inline-show-more-text',
+  oldAuthor: '.update-components-actor__title span[aria-hidden="true"], .update-components-actor__name span[aria-hidden="true"], .update-components-actor__title',
+  oldHeadline: '.update-components-actor__description span[aria-hidden="true"], .update-components-actor__description',
+  oldTime: '.update-components-actor__sub-description span[aria-hidden="true"], .update-components-actor__sub-description',
+  authorLink: 'a.update-components-actor__meta-link, .update-components-actor a[href*="/in/"], a[href*="/in/"], a[href*="/company/"]',
+  menu: 'button[aria-label^="Open control menu for post by "]',
+  reactions: 'button[aria-label^="Reaction button state"], .social-details-social-counts__reactions-count',
+  commentBtn: 'button[aria-label="Comment"], button[aria-label^="Comment"]',
+  repostBtn: 'button[aria-label="Repost"], button[aria-label^="Repost"]',
+  oldBadge: '.update-components-actor, .feed-shared-actor',
+};
+
+const COMMENT_NODE = '[componentkey*="li:comment:"], .comments-comments-list, article.comments-comment-entity';
+/** The post's own text, never a comment's (image-only posts have no body, but their comments do). */
+function bodyOf(el: HTMLElement): Element | null {
+  return [...el.querySelectorAll(SEL.text)].find((b) => !b.closest(COMMENT_NODE)) ?? null;
+}
+
+const isCommentBtn = (b: Element) => /^comment$/i.test((b.getAttribute('aria-label') || '').trim());
+
+/** Every post card currently in the page. */
+function findPosts(): HTMLElement[] {
+  const found = new Set<HTMLElement>();
+  document.querySelectorAll<HTMLElement>(`${NEW_CARD}, ${OLD_CARD}`).forEach((el) => {
+    if (!el.parentElement?.closest(`${NEW_CARD}, ${OLD_CARD}`)) found.add(el);
+  });
+  if (found.size) return [...found];
+  // Structural fallback: climb from each Comment button to the largest ancestor holding only it.
+  const btns = [...document.querySelectorAll('button')].filter(isCommentBtn);
+  for (const b of btns) {
+    let card: HTMLElement | null = null;
+    for (let n = b.parentElement; n && n !== document.body; n = n.parentElement) {
+      if (btns.some((o) => o !== b && n!.contains(o))) break;
+      card = n;
+    }
+    if (card && (card.innerText || '').length > 60) found.add(card);
+  }
+  return [...found];
+}
+
+function postOf(el: Element): HTMLElement | null {
+  const direct = el.closest<HTMLElement>(`${NEW_CARD}, ${OLD_CARD}`);
+  if (direct) return direct;
+  return findPosts().find((p) => p.contains(el)) ?? null;
+}
+
+function handleFromHref(href: string | null): string {
+  if (!href) return '';
+  const m = href.match(/\/(in|company)\/([^/?#]+)/);
+  return m ? decodeURIComponent(m[2]).toLowerCase() : '';
+}
+
+/** Stable id: the activity URN when present, otherwise a hash of author + opening text. */
+function idFor(el: HTMLElement, author: string, text: string): { id: string; urn: string | null; linkUrn?: string | null } {
+  const attr = el.getAttribute('data-urn') || el.getAttribute('data-id');
+  const urn = attr?.match(/urn:li:\w+:\d+/)?.[0]
+    ?? el.querySelector('a[href*="urn:li:activity:"]')?.getAttribute('href')?.match(/urn:li:activity:\d+/)?.[0]
+    ?? null;
+  if (urn) return { id: `li:${urn.split(':').pop()}`, urn };
+  // The new feed has no post URN, but an open comment list carries it: comment:(activity:123,...).
+  const fromComment = el.querySelector('[componentkey*="li:comment:(activity:"]')?.getAttribute('componentkey')?.match(/activity:(\d+)/)?.[1];
+  let h = 2166136261;
+  for (const ch of `${author}|${text.slice(0, 160)}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return { id: `li:h${(h >>> 0).toString(36)}`, urn: null, linkUrn: fromComment ? `urn:li:activity:${fromComment}` : null };
+}
+
+/** The short lines above the post body in the new feed: name, "• 1st", headline, "2h •". */
+function headerLines(el: HTMLElement, body: Element | null): string[] {
+  const out: string[] = [];
+  for (const p of el.querySelectorAll('p')) {
+    if (body && (p.contains(body) || body.contains(p) || (body.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING))) break;
+    const t = txt(p).replace(/\s+/g, ' ').trim();
+    if (t) out.push(t);
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+export const linkedin: Adapter = {
+  platform: 'linkedin',
+  findPosts,
+  postOf,
+
+  extract(el): ScrapedPost | null {
+    const body = bodyOf(el);
+    let text = txt(body);
+    if (!text) {
+      const blocks = [...el.querySelectorAll<HTMLElement>('span[dir="ltr"], div[dir="ltr"]')].map((b) => txt(b));
+      text = blocks.sort((a, b) => b.length - a.length)[0] || '';
+    }
+    text = text.replace(/…\s*(see\s*)?more$/i, '').trim();
+    if (text.length < 20) return null; // not rendered yet, or an image-only post
+
+    const lines = headerLines(el, body);
+    if (lines.some((l) => /^promoted\b/i.test(l))) return null; // ads
+    const menuName = el.querySelector(SEL.menu)?.getAttribute('aria-label')?.replace('Open control menu for post by ', '').trim();
+    const linkEl = el.querySelector<HTMLAnchorElement>(SEL.authorLink);
+    const author = txt(el.querySelector(SEL.oldAuthor)).split('\n')[0] || menuName || lines[0] || txt(linkEl).split('\n')[0] || '';
+    const timeLine = txt(el.querySelector(SEL.oldTime)).split('•')[0] || lines.find((l) => /^\d+\s*(s|m|h|d|w|mo|yr)\b/i.test(l))?.split('•')[0] || '';
+    const headline = txt(el.querySelector(SEL.oldHeadline)).split('\n')[0]
+      || lines.find((l, i) => i > 0 && l.length > 12 && !/^•|^\d+\s*(s|m|h|d|w|mo|yr)\b/i.test(l) && l !== author) || '';
+    const handle = handleFromHref(linkEl?.getAttribute('href') ?? null);
+    const { id, urn, linkUrn } = idFor(el, author, text);
+    const url = urn || linkUrn
+      ? `https://www.linkedin.com/feed/update/${urn || linkUrn}/`
+      : /\/feed\/update\/|\/posts\//.test(location.pathname)
+        ? location.href.split('?')[0]
+        : handle ? `https://www.linkedin.com/in/${handle}/recent-activity/all/` : location.href;
+
+    const countOf = (sel: string) => {
+      const b = el.querySelector(sel);
+      return parseCount(txt(b)) || parseCount(b?.getAttribute('aria-label'));
+    };
+    return {
+      id,
+      platform: 'linkedin',
+      url,
+      author,
+      authorHandle: handle,
+      authorHeadline: headline,
+      text,
+      postedAt: timeLine ? parseRelative(timeLine) : null,
+      metrics: {
+        likes: countOf(SEL.reactions),
+        comments: countOf(SEL.commentBtn) || parseCount(txt(el.querySelector('.social-details-social-counts__comments'))),
+        reposts: countOf(SEL.repostBtn),
+      },
+    };
+  },
+
+  badgeAnchor(el) {
+    const old = el.querySelector(SEL.oldBadge);
+    if (old) return old;
+    // New feed: put the badge on its own line just above the post body.
+    const body = bodyOf(el);
+    return body?.parentElement?.parentElement ?? null;
+  },
+  badgeBefore(el) {
+    const body = bodyOf(el);
+    return el.querySelector(SEL.oldBadge) ? null : body?.parentElement ?? null;
+  },
+
+  classifyClick(target): ClickSignal | null {
+    const btn = target.closest('button, a[role="button"]');
+    if (!btn) return null;
+    const postEl = postOf(btn);
+    const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+    const testid = btn.getAttribute('data-testid') || '';
+    const cls = btn.className?.toString() || '';
+    const label2 = txt(btn).toLowerCase().trim();
+
+    if (testid === 'expandable-text-button' || cls.includes('see-more') || /…\s*more|see more/.test(label2) || /see more/.test(label)) return { type: 'expand', postEl };
+    if (cls.includes('comments-comment-box__submit-button') || (btn.closest('form, .comments-comment-box, .comments-comment-texteditor') && /^(post|comment|reply)$/.test(label2))
+      || (postEl && /^(post|comment|reply)$/.test(label2) && postEl.querySelector('[contenteditable="true"]'))) {
+      const box = btn.closest('form, .comments-comment-box, .comments-comment-texteditor') || postEl;
+      const editor = box?.querySelector<HTMLElement>('.ql-editor, [contenteditable="true"]');
+      return { type: 'comment', postEl, text: txt(editor) };
+    }
+    if (!postEl) return null;
+    if (label === 'comment') return { type: 'open', postEl };
+    if (/^reaction button state: no reaction|react like|^like\b/.test(label) || cls.includes('react-button__trigger')) {
+      return btn.getAttribute('aria-pressed') === 'true' ? null : { type: 'like', postEl };
+    }
+    if (/^repost/.test(label) || /^repost$/.test(label2)) return { type: 'repost', postEl };
+    if (/^save\b/.test(label) || /^save$/.test(label2)) return { type: 'save', postEl };
+    return null;
+  },
+
+  comments(el) {
+    const out: PostComment[] = [];
+    const nodes = el.querySelectorAll<HTMLElement>('[componentkey^="CommentComponentReference_urn:li:comment:"], article.comments-comment-entity, article.comments-comment-item');
+    for (const n of nodes) {
+      const text = txt(n.querySelector('[data-testid="expandable-text-box"], .comments-comment-item__main-content, .update-components-text')).replace(/…\s*more$/i, '').trim();
+      if (text.length < 8) continue;
+      const author = n.querySelector('[aria-label^="View more options for "]')?.getAttribute('aria-label')?.match(/for (.+?)’s comment/)?.[1]
+        || txt(n.querySelector('.comments-comment-meta__description-title, .comments-post-meta__name-text')).split('\n')[0] || '';
+      const likesLine = [...n.querySelectorAll('p, span, button')].map((e) => txt(e)).find((t) => /^\d[\d,.]*[KkMm]?\s+reactions?$/i.test(t));
+      out.push({ author, text: text.slice(0, 600), likes: parseCount(likesLine) });
+    }
+    return out.sort((a, b) => b.likes - a.likes).slice(0, 8);
+  },
+
+  focusedPost() {
+    if (!/^\/(feed\/update|posts)\//.test(location.pathname)) return null;
+    return findPosts()[0] ?? null;
+  },
+
+  isOwnPage(s) {
+    const slug = linkedinSlug(s);
+    return !!slug && decodeURIComponent(location.pathname).toLowerCase().startsWith(`/in/${slug}`);
+  },
+};
