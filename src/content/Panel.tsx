@@ -430,11 +430,15 @@ function EditorBar() {
 
   useLayoutEffect(() => {
     // The reply form = the smallest ancestor that holds the site's own Post/Reply/Comment button.
+    // Stops early when the container gets much taller than the box: before you type, LinkedIn has no
+    // submit button yet, and climbing further would pull in the post's other buttons (sort, Follow).
     const findScope = () => {
+      const boxH = ed.el.getBoundingClientRect().height;
       let scope: Element = ed.el;
       for (let n: Element | null = ed.el.parentElement, i = 0; n && n !== document.body && i < 40; n = n.parentElement, i++) {
+        if (n.querySelector(SUBMIT)) return n;
+        if (n.getBoundingClientRect().height > boxH + 140) break;
         scope = n;
-        if (n.querySelector(SUBMIT)) break;
       }
       return scope;
     };
