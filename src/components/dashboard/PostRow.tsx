@@ -6,6 +6,7 @@ import { recordEvent } from '@/lib/memory';
 import { db } from '@/lib/db';
 import type { Draft, Settings, StoredPost } from '@/lib/types';
 import { Button, Chip, CopyButton, PlatformMark, Skeleton, cx } from './ui';
+import { DraftActions } from '@/components/DraftActions';
 import { timeAgo, useAction } from './hooks';
 
 export function PostRow({ post, settings, index = 0 }: { post: StoredPost; settings: Settings; index?: number }) {
@@ -141,10 +142,13 @@ export function PostRow({ post, settings, index = 0 }: { post: StoredPost; setti
                           <textarea
                             value={text}
                             onChange={(e) => setEdits({ ...edits, [i]: e.target.value })}
-                            rows={6}
+                            rows={4}
                             className="w-full flex-1 resize-none bg-transparent text-[14px] leading-relaxed text-ink focus:outline-none"
                             aria-label={`${d.angle} draft`}
                           />
+                          <div className="mt-2">
+                            <DraftActions compact text={text} setText={(t) => setEdits((e) => ({ ...e, [i]: t }))} angle={d.angle} postId={post.id} platform={post.platform} />
+                          </div>
                           <div className="mt-3 flex items-center justify-between">
                             <span className={cx('font-mono text-[11px]', post.platform === 'x' && text.length > 280 ? 'text-err' : 'text-ink-3')}>
                               {text.length}{post.platform === 'x' ? '/280' : ''}

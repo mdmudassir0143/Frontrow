@@ -5,12 +5,14 @@ import type { Settings } from '@/lib/types';
 import { rescoreAll } from '@/lib/engine';
 import { AIBanner } from './AIBanner';
 import { Button, Field, SectionHead, inputCls, useToast, cx, Code, Toggle } from './ui';
+import { useTheme } from '@/lib/theme';
 
 export function SettingsView({ settings, save, status, refreshStatus }: {
   settings: Settings; save: (p: Partial<Settings>) => Promise<Settings>; status: AIStatus | null; refreshStatus: () => void;
 }) {
   const [d, setD] = useState(settings);
   const [saving, setSaving] = useState(false);
+  const [, themePref, , setThemePref] = useTheme(settings.theme);
   const toast = useToast();
   useEffect(() => setD(settings), [JSON.stringify(settings)]);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setD((x) => ({ ...x, [k]: v }));
@@ -24,7 +26,9 @@ export function SettingsView({ settings, save, status, refreshStatus }: {
         const origins = [...new Set(feeds.map((f) => { try { return `${new URL(f).origin}/*`; } catch { return null; } }).filter(Boolean))] as string[];
         if (origins.length) await browser.permissions.request({ origins }).catch(() => false);
       }
-      await save(d);
+      // Theme saves on its own when you pick it; don't overwrite it with this form's copy.
+      const { theme: _theme, ...rest } = d;
+      await save(rest);
       await rescoreAll();
       refreshStatus();
       toast('Settings saved');
@@ -81,11 +85,17 @@ export function SettingsView({ settings, save, status, refreshStatus }: {
                 {status?.models?.filter((m) => !/embed/i.test(m)).map((m) => <option key={m} value={m}>{m}</option>)}
               </select>
             </Field>
-            <Field label="Comment drafts model" hint="Speed first, so drafts appear in seconds while you scroll.">
-              <select className={inputCls} value={d.commentModel} onChange={(e) => set('commentModel', e.target.value)}>
-                <option value="">Auto, fast{status?.fastModel ? ` (${status.fastModel})` : ''}</option>
-                <option value="same">Same as posts (slower, better)</option>
+            <Field label="Comments, rewrites & Polish model" hint="Fast by default: replies in seconds and light on memory. The posts model writes better but takes ~30 s on 16 GB.">
+              <select className={inputCls} value={!d.commentModel ? 'fast' : d.commentModel} onChange={(e) => set('commentModel', e.target.value)}>
+                <option value="fast">Fast{status?.fastModel ? ` (${status.fastModel})` : ' (llama3.2)'}</option>
+                <option value="same">Same as posts: best quality{status?.chatModel ? ` (${status.chatModel})` : ''}, slower</option>
                 {status?.models?.filter((m) => !/embed/i.test(m)).map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </Field>
+            <Field label="Keep the model loaded" hint="5 min frees about 6 GB of memory sooner. 30 min avoids a ~10 s reload after a break.">
+              <select className={inputCls} value={d.keepModelLoaded} onChange={(e) => set('keepModelLoaded', e.target.value as Settings['keepModelLoaded'])}>
+                <option value="5m">5 minutes after last use (lighter)</option>
+                <option value="30m">30 minutes after last use (fewer reloads)</option>
               </select>
             </Field>
             <Field label="Memory model (embeddings)">
@@ -128,20 +138,63 @@ export function SettingsView({ settings, save, status, refreshStatus }: {
         </div>
       </Group>
 
+      <Group title="Appearance" desc="Light or dark, for the dashboard, popup and the panel on LinkedIn and X.">
+        <div className="inline-flex rounded-[10px] border border-rule bg-surface p-0.5" role="radiogroup" aria-label="Theme">
+          {([['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']] as const).map(([v, label]) => (
+            <button
+              key={v}
+              role="radio"
+              aria-checked={themePref === v}
+              onClick={() => setThemePref(v)}
+              className={cx('h-8 rounded-[8px] px-3.5 text-[12.5px] font-medium transition-colors', themePref === v ? 'bg-ink text-paper' : 'text-ink-2 hover:text-ink')}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="text-[12.5px] text-ink-3">Auto follows your Mac here, and LinkedIn's or X's own theme in the feed.</p>
+      </Group>
+
       <Group title="In the feed" desc="When Frontrow offers comment ideas on LinkedIn and X.">
-        <label className="flex items-center justify-between gap-6">
+        <div className="grid gap-3">
           <span>
-            <span className="block text-[14px] font-medium">Suggest when I open a post</span>
-            <span className="block text-[13px] text-ink-3">Opens drafts when you tap “… more”, click Comment, start typing a reply, or open a single post.</span>
+            <span className="block text-[14px] font-medium">When I engage with a post</span>
+            <span className="block text-[13px] text-ink-3">Tapping “… more”, clicking Comment, or typing a reply.</span>
           </span>
-          <Toggle checked={d.autoSuggest} onChange={(v) => set('autoSuggest', v)} label="Suggest when I open a post" />
-        </label>
+          <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label="When I engage with a post">
+            {([
+              ['quiet', 'Quiet', 'Writes replies in the background. The post shows “2 replies ready” and a small bar appears by the comment box.'],
+              ['panel', 'Open panel', 'Opens the drafts panel right away.'],
+              ['off', 'Off', 'Only when you click a score badge.'],
+            ] as const).map(([v, label, hint]) => (
+              <button
+                key={v}
+                role="radio"
+                aria-checked={d.suggestMode === v}
+                onClick={() => set('suggestMode', v)}
+                className={cx('rounded-xl border p-3 text-left transition-colors', d.suggestMode === v ? 'border-ink bg-surface' : 'border-rule hover:border-ink-3')}
+              >
+                <span className="flex items-center gap-2 text-[13.5px] font-medium">
+                  <span className={cx('size-3 rounded-full border-2', d.suggestMode === v ? 'border-ember bg-ember' : 'border-rule')} />{label}
+                </span>
+                <span className="mt-1 block text-[12px] leading-snug text-ink-3">{hint}</span>
+              </button>
+            ))}
+          </div>
+        </div>
         <label className="flex items-center justify-between gap-6">
           <span>
             <span className="block text-[14px] font-medium">Draft ahead</span>
-            <span className="block text-[13px] text-ink-3">While you scroll, writes drafts for the best posts in the background so they're ready when you open them.</span>
+            <span className="block text-[13px] text-ink-3">When you've stopped scrolling for 20 seconds, writes drafts for the top posts (score 75+), at most 2 every 10 minutes. Off by default: it shares your Mac's graphics chip with Chrome.</span>
           </span>
-          <Toggle checked={d.prefetch} onChange={(v) => set('prefetch', v)} label="Draft ahead" />
+          <Toggle checked={d.draftAhead} onChange={(v) => set('draftAhead', v)} label="Draft ahead" />
+        </label>
+        <label className="flex items-center justify-between gap-6">
+          <span>
+            <span className="block text-[14px] font-medium">Fact-check my replies</span>
+            <span className="block text-[13px] text-ink-3">When you polish a reply that states a fact, Frontrow looks it up on Wikipedia and Hacker News first. Only search keywords from your reply are sent.</span>
+          </span>
+          <Toggle checked={d.factCheck} onChange={(v) => set('factCheck', v)} label="Fact-check my replies" />
         </label>
       </Group>
 

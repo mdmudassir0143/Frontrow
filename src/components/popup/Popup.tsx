@@ -9,6 +9,8 @@ import { aiStatus, type AIStatus } from '@/lib/ai';
 import type { Draft, Platform, PostIdea, StoredPost } from '@/lib/types';
 import { Logo } from '@/components/Logo';
 import { Composer } from '@/components/Composer';
+import { ThemeToggle } from '@/components/ThemeToggle';
+import { DraftActions } from '@/components/DraftActions';
 import { PlatformMark, Toggle, cx } from '@/components/dashboard/ui';
 import { useSettings, timeAgo } from '@/components/dashboard/hooks';
 
@@ -90,6 +92,7 @@ export function Popup() {
           <span className={cx('size-1.5 rounded-full', !status ? 'bg-ink-3' : status.ok ? 'bg-moss' : 'bg-err')} />
           {status?.ok ? status.chatModel?.split(':')[0] : status ? 'AI off' : '…'}
         </span>
+        <ThemeToggle settingsTheme={loaded ? settings.theme : undefined} />
         <button
           onClick={() => send({ type: 'dashboard:open' }).then(() => window.close())}
           className="inline-grid size-8 place-items-center rounded-[9px] text-ink-2 transition-colors hover:bg-sunk hover:text-ink"
@@ -385,17 +388,7 @@ function CommentRow({ post, hot, defaultOpen = false }: { post: StoredPost; hot:
               )}
               {state.s === 'error' && <p className="text-[12px] text-err">{state.msg}</p>}
               {state.s === 'ready' && state.drafts.map((d, i) => (
-                <div key={i} className="rounded-[10px] bg-sunk/70 p-2.5">
-                  <div className="mb-1 font-mono text-[10px] uppercase tracking-[0.06em] text-ink-3">{d.angle}</div>
-                  <p className="text-[12.5px] leading-relaxed">{d.text}</p>
-                  <div className="mt-2 flex justify-end">
-                    <CopyBtn
-                      small
-                      text={d.text}
-                      onCopied={() => send({ type: 'event', event: { type: 'copy', postId: post.id, platform: post.platform, text: d.text } }).catch(() => {})}
-                    />
-                  </div>
-                </div>
+                <PopupDraft key={`${d.angle}-${i}`} draft={d} post={post} />
               ))}
               {state.s === 'ready' && !state.complete && (
                 <button onClick={loadMore} disabled={state.more} className="h-7 rounded-[8px] border border-rule text-[11.5px] font-medium text-ink-2 hover:border-ink-3 hover:text-ink disabled:opacity-60">
@@ -412,5 +405,30 @@ function CommentRow({ post, hot, defaultOpen = false }: { post: StoredPost; hot:
         )}
       </AnimatePresence>
     </li>
+  );
+}
+
+function PopupDraft({ draft, post }: { draft: Draft; post: StoredPost }) {
+  const [text, setText] = useState(draft.text);
+  useEffect(() => setText(draft.text), [draft.text]);
+  return (
+    <div className="grid gap-2 rounded-[10px] bg-sunk/70 p-2.5">
+      <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-ink-3">{draft.angle}</div>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={Math.min(6, Math.max(2, Math.ceil(text.length / 46)))}
+        aria-label={`${draft.angle} draft`}
+        className="w-full resize-none bg-transparent text-[12.5px] leading-relaxed text-ink focus:outline-none"
+      />
+      <DraftActions compact text={text} setText={setText} angle={draft.angle} postId={post.id} platform={post.platform} />
+      <div className="flex justify-end">
+        <CopyBtn
+          small
+          text={text}
+          onCopied={() => send({ type: 'event', event: { type: 'copy', postId: post.id, platform: post.platform, text, angle: draft.angle } }).catch(() => {})}
+        />
+      </div>
+    </div>
   );
 }
