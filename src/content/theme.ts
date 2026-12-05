@@ -8,3 +8,8 @@ export function pageIsDark(): boolean {
   }
   return matchMedia('(prefers-color-scheme: dark)').matches;
 }
+
+/** What Frontrow should look like on this page: your choice, or the site's theme when on Auto. */
+export function frontrowIsDark(pref: 'auto' | 'light' | 'dark'): boolean {
+  return pref === 'auto' ? pageIsDark() : pref === 'dark';
+}

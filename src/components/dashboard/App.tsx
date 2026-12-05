@@ -10,6 +10,7 @@ import { Memory } from './Memory';
 import { SettingsView } from './Settings';
 import { Welcome } from './Welcome';
 import { PlatformTabs } from './PlatformTabs';
+import { ThemeToggle } from '@/components/ThemeToggle';
 import { kvGet, kvSet } from '@/lib/db';
 import { Logo } from '@/components/Logo';
 import type { AIStatus } from '@/lib/ai';
@@ -53,7 +54,7 @@ export function App() {
           <Welcome settings={settings} save={save} status={status} refreshStatus={refresh} onDone={() => go('today')} />
         ) : (
           <div className="relative z-10 mx-auto grid min-h-screen max-w-[1320px] grid-cols-1 lg:grid-cols-[248px_1fr]">
-            <Rail route={route} go={go} status={status} paused={settings.paused} setPaused={(p) => save({ paused: p })} />
+            <Rail route={route} go={go} status={status} paused={settings.paused} setPaused={(p) => save({ paused: p })} themeSetting={settings.theme} />
             <main className="min-w-0 px-5 pt-6 pb-24 sm:px-10 lg:px-14 lg:pt-10">
               {(route === 'today' || route === 'conversations') && <PlatformTabs threshold={settings.hotThreshold} />}
               <AnimatePresence mode="wait">
@@ -79,16 +80,19 @@ export function App() {
   );
 }
 
-function Rail({ route, go, status, paused, setPaused }: {
-  route: Route; go: (r: Route) => void; status: AIStatus | null; paused: boolean; setPaused: (p: boolean) => void;
+function Rail({ route, go, status, paused, setPaused, themeSetting }: {
+  route: Route; go: (r: Route) => void; status: AIStatus | null; paused: boolean; setPaused: (p: boolean) => void; themeSetting?: 'auto' | 'light' | 'dark';
 }) {
   const dot = !status ? 'text-ink-3' : status.ok ? (status.preferredInstalled === false ? 'text-amber' : 'text-moss') : 'text-err';
   return (
     <aside className="sticky top-0 z-20 flex flex-col border-b border-rule bg-paper/90 px-5 py-4 backdrop-blur lg:h-screen lg:border-r lg:border-b-0 lg:bg-transparent lg:px-6 lg:py-10 lg:backdrop-blur-none">
       <div className="flex items-baseline justify-between lg:block">
-        <a href="#today" className="block">
-          <Logo size={24} />
-        </a>
+        <div className="flex items-center justify-between gap-2">
+          <a href="#today" className="block">
+            <Logo size={24} />
+          </a>
+          <ThemeToggle settingsTheme={themeSetting} />
+        </div>
         <p className="mt-3 hidden text-[12.5px] text-ink-3 lg:block">Your visibility desk</p>
       </div>
 
