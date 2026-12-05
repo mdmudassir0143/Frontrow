@@ -27,13 +27,20 @@ export const DEFAULT_SETTINGS: Settings = {
   paused: false,
   retentionDays: 90,
   autoSuggest: true,
-  commentModel: '',
+  suggestMode: 'quiet',
+  commentModel: 'fast',
   prefetch: true,
+  draftAhead: false,
+  keepModelLoaded: '5m',
+  theme: 'auto',
+  factCheck: true,
 };
 
 export async function getSettings(): Promise<Settings> {
   const saved = await kvGet<Partial<Settings>>('settings', {});
-  return { ...DEFAULT_SETTINGS, ...saved, weights: { ...DEFAULT_SETTINGS.weights, ...(saved.weights || {}) } };
+  const s = { ...DEFAULT_SETTINGS, ...saved, weights: { ...DEFAULT_SETTINGS.weights, ...(saved.weights || {}) } };
+  if (!saved.suggestMode && saved.autoSuggest === false) s.suggestMode = 'off'; // carry over the old switch
+  return s;
 }
 
 export async function saveSettings(patch: Partial<Settings>): Promise<Settings> {

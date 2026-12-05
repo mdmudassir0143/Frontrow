@@ -6,7 +6,7 @@ import { humanizeComment } from '@/lib/text';
 import { DEFAULT_SETTINGS } from '@/lib/settings';
 
 const me = {
-  ...DEFAULT_SETTINGS, name: 'Sam', commentModel: 'llama3.2:latest',
+  ...DEFAULT_SETTINGS, name: 'Sam', commentModel: (globalThis as any).process?.env?.BENCH_MODEL ?? 'llama3.2:latest',
   niche: 'creator payouts, k512, Zephyr, community building, AI agents',
   audience: 'developers and founders building with AI agents', goals: 'grow as a community builder', tone: 'Warm, direct, practical',
 };
@@ -26,7 +26,7 @@ export async function bench(label: string, build: (p: typeof posts[number]) => {
   for (const post of posts) {
     let first = 0;
     const t = Date.now();
-    const { data } = await completeJSON(me, { ...build(post), purpose: 'fast', ...extra, onText: (so) => { if (!first && partialItems(so).some((d) => d.text.length > 20)) first = Date.now() - t; } });
+    const { data } = await completeJSON(me, { ...build(post), purpose: 'fast', maxTokens: 260, ...extra, onText: (so) => { if (!first && partialItems(so).some((d) => d.text.length > 20)) first = Date.now() - t; } });
     rows.push({ post: post.author, firstMs: first, totalMs: Date.now() - t, drafts: data.drafts?.length });
     for (const d of data.drafts || []) console.log(`   ${post.author} [${d.angle}] ${humanizeComment(String(d.text))}`);
   }
@@ -35,7 +35,7 @@ export async function bench(label: string, build: (p: typeof posts[number]) => {
 
 describe.runIf(import.meta.env.OLLAMA_IT ?? (globalThis as any).process?.env?.OLLAMA_IT)('bench', () => {
   it('comment drafts', async () => {
-    await bench('QUICK llama3.2 (what you wait for)', (post) => commentPrompt({ settings: me, examples, post, mode: 'quick' }));
+    await bench(`QUICK ${me.commentModel || 'best model'}`, (post) => commentPrompt({ settings: me, examples, post, mode: 'quick' }));
     if ((globalThis as any).process?.env?.BENCH_QWEN) await bench('QUICK qwen3.5:9b (draft-ahead, background)', (post) => commentPrompt({ settings: me, examples, post, mode: 'quick' }), { purpose: 'quality' });
   }, 600_000);
 });

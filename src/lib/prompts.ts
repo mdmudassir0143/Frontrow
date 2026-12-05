@@ -1,7 +1,7 @@
 // Prompt builders. Output is always JSON so the UI can render it.
 
 import { truncate } from './text';
-import type { Settings, StoredPost, TrendItem, VoiceSample, EditPair } from './types';
+import type { DraftFeedback, Settings, StoredPost, TrendItem, VoiceSample, EditPair } from './types';
 
 type Voice = { profile?: string; rules?: string[] };
 type Example = Pick<VoiceSample, 'kind' | 'platform' | 'text'>;
@@ -26,9 +26,9 @@ function aboutYou(s: Settings, voice?: Voice) {
   return lines.join('\n');
 }
 
-function examplesBlock(examples?: Example[]) {
+function examplesBlock(examples?: Example[], max = 600) {
   if (!examples?.length) return 'No writing samples yet.';
-  return examples.map((e, i) => `[${i + 1}] (${e.kind} on ${e.platform}) ${truncate(e.text, 600)}`).join('\n\n');
+  return examples.map((e, i) => `[${i + 1}] (${e.kind} on ${e.platform}) ${truncate(e.text, max)}`).join('\n\n');
 }
 
 /** What kind of post this is, so replies can match it. Cheap heuristics, no model call. */
@@ -84,8 +84,8 @@ const ANGLE_GUIDE: Record<string, string> = {
  * Comment prompt. The system message holds everything that is the same for every post (rules,
  * the person, the tone example) so Ollama can reuse it from cache; the post comes last.
  */
-export function commentPrompt({ settings, voice, examples, post, humanExamples, mode = 'quick', already = [] }: {
-  settings: Settings; voice?: Voice; examples?: Example[];
+export function commentPrompt({ settings, voice, examples, post, humanExamples, mode = 'quick', already = [], feedback }: {
+  settings: Settings; voice?: Voice; examples?: Example[]; feedback?: DraftFeedback;
   post: Pick<StoredPost, 'platform' | 'author' | 'authorHeadline' | 'text' | 'comments'>;
   /** Comments by other people that got likes: style reference only. */
   humanExamples?: { text: string; likes: number }[];
@@ -108,33 +108,33 @@ HARD RULES
 - Never introduce products, tickers or technical terms that are not in the post itself.
 - Reply to THE POST only. The person's past writing is for voice only; never mention its topics.
 - Stay on the post's own topic. Only bring up the person's niche if the post is already about it.
+- Read the tone. If the post is a joke, meme or sarcastic, reply in the same spirit (play along, or add a dry one-liner). Never take sarcasm literally or praise what it is mocking.
 - Never use: ${BANNED.join(', ')}.
 - Talk to the author ("you"), never about them in the third person. No hashtags.
 - Plain everyday language, contractions are good, match the post's energy. No em dashes or semicolons.
 
 TONE EXAMPLE (a different post, for style only)
-Post: "Shipped our new onboarding today. Took 3 rewrites. What's the hardest thing you've rebuilt?"
+Post: "Shipped our new onboarding today. Took 3 rewrites."
 Good: "Congrats on shipping it! Third rewrite is usually the one that sticks."
-Good: "Onboarding is so underrated honestly. Small changes there move everything."
 Bad: "What metrics are you using to evaluate onboarding conversion across cohorts?" (too formal, ignores the mood)
-Bad: "Great post! Thanks for sharing." (generic)
-
+${feedbackBlock(feedback)}
 Reply with JSON only: {"drafts":[{"angle":"...","text":"..."}]}`;
 
   // ---- dynamic: depends on this post ----
-  const existing = (post.comments || []).filter((c) => c.text.trim()).slice(0, 5);
-  const human = (humanExamples || []).slice(0, 3);
+  // Kept short on purpose: every token here is read by the model before it writes a word.
+  const existing = (post.comments || []).filter((c) => c.text.trim()).slice(0, 4);
+  const human = (humanExamples || []).slice(0, 2);
   const limit = k.short
     ? (x ? 'Under 140 characters each.' : '1-2 short sentences each.')
     : (x ? 'Under 240 characters each.' : '1-3 sentences each, under 350 characters.');
   const prompt = `THE PERSON'S PAST WRITING (voice only, different topics)
-${examplesBlock(examples?.slice(0, 3))}
-${human.length ? `\nREAL COMMENTS THAT GOT LIKES (tone only)\n${human.map((c) => `- ${truncate(c.text, 200)}`).join('\n')}\n` : ''}
+${examplesBlock(examples?.slice(0, 2), 280)}
+${human.length ? `\nREAL COMMENTS THAT GOT LIKES (tone only)\n${human.map((c) => `- ${truncate(c.text, 160)}`).join('\n')}\n` : ''}
 THE POST (${x ? 'X' : 'LinkedIn'}) by ${post.author || 'someone'}${post.authorHeadline ? `, ${truncate(post.authorHeadline, 80)}` : ''}
 """
-${truncate(post.text, 1800)}
+${truncate(post.text, 1200)}
 """
-${existing.length ? `\nOTHER PEOPLE'S COMMENTS (don't repeat them)\n${existing.map((c) => `- ${truncate(c.text, 200)}`).join('\n')}\n` : ''}
+${existing.length ? `\nOTHER PEOPLE'S COMMENTS (don't repeat them)\n${existing.map((c) => `- ${truncate(c.text, 160)}`).join('\n')}\n` : ''}
 ${KIND_GUIDE[k.kind]}${!k.emoji ? ' No emoji.' : ''}
 ${already.length ? `\nAlready suggested (write different ones):\n${already.map((d) => `- ${d.text}`).join('\n')}\n` : ''}
 Write ${angles.length} replies to THE POST:
@@ -233,4 +233,94 @@ Rules that matter most:
 
 Return JSON: {"posts":[{"angle":"short name of the angle","text":"the full post"},{"angle":"...","text":"..."},{"angle":"...","text":"..."}]}`;
   return { system, prompt };
+}
+
+export const REWRITES = ['Shorter', 'Warmer', 'Funnier', 'Expert', 'Question'] as const;
+export type RewriteAction = typeof REWRITES[number] | 'Polish';
+
+const REWRITE_GUIDE: Record<RewriteAction, string> = {
+  Shorter: 'Make it shorter, about half the length. Keep the core point and the friendliness.',
+  Warmer: 'Make it warmer and more personal. Still sincere, never gushing.',
+  Funnier: 'Add a light, playful touch, like a friendly understatement or a relatable joke about the situation in the post. It must still make complete sense and keep the original point. If no good joke fits, just make it more playful.',
+  Expert: 'Make it sound more knowledgeable by using more precise wording about the post\'s topic. Only mention a fact if it is widely known and certainly true. Never invent numbers, names, product versions or experiences.',
+  Question: 'Write ONLY one short, genuine, easy-to-answer question to the author. It will be added after the reply above, so do not repeat the reply.',
+  Polish: 'This is the person\'s OWN rough reply. Fix grammar and spelling, make it clear and natural. Keep their words, meaning, opinion and tone as much as possible. Do not add new claims, ideas or praise.',
+};
+
+/** Rewrite one reply (a draft, or the person's own text for Polish). */
+export function rewritePrompt({ settings, voice, text, action, post, sources, verdict }: {
+  settings: Settings; voice?: Voice; text: string; action: RewriteAction;
+  post?: Pick<StoredPost, 'platform' | 'author' | 'text'>;
+  /** Evidence for a factual claim in the reply (Polish only); the best one first. */
+  sources?: { title: string; snippet: string }[];
+  /** Decided in code by judgeClaim. */
+  verdict?: 'supported' | 'partly' | 'unsupported' | 'unknown';
+}) {
+  const checking = action === 'Polish' && !!sources?.length && !!verdict;
+  const system = `You edit social media replies for ONE specific person so they sound like that person typed them. The person is REPLYING to someone else's post; they are not its author, so never write as if they made, built or launched what the post describes. If the post is sarcastic or a joke, read it that way and never praise what it mocks. Plain, natural language. Never use: ${BANNED.join(', ')}. No hashtags, no em dashes. Never invent anything about the person.
+
+ABOUT THE PERSON
+${aboutYou(settings, voice)}
+
+Reply with JSON only: {"drafts":[{"angle":"...","text":"..."}]}`;
+  const prompt = `${post ? `THE POST (${post.platform === 'x' ? 'X' : 'LinkedIn'}) by ${post.author || 'someone'}\n"""\n${truncate(post.text, 900)}\n"""\n\n` : ''}THE REPLY
+"""
+${truncate(text, 1200)}
+"""
+
+${checking ? `FACT CHECK (already done; trust it)
+${verdict === 'supported' ? `Their claim is CONFIRMED by this source: "${truncate(sources![0].snippet, 300)}"
+Back their point with ONE concrete detail from that sentence (keep names and years exactly).`
+    : `Their claim could not be confirmed. Keep their point but add no facts, names, numbers or years.`}
+The reply is THEIR point, not the post's: keep their meaning, never merge it into the post's claim.
+Start directly with their point (no "That's a good idea", "Great point" or similar). Write about the subject in the third person ("Zephyr has..."), never "we", unless ABOUT THE PERSON says they work there. If the post is sarcastic or mocking, their reply is a counterpoint to it: do not agree with the post's literal words.
+
+` : ''}${action === 'Polish' ? POLISH_TASK(text, !!post) : REWRITE_GUIDE[action]}
+${post?.platform === 'x' ? 'Keep it under 280 characters.' : ''}
+
+Return JSON: {"drafts":[{"angle":"${action === 'Polish' ? 'Improved' : action}","text":"..."}]}`;
+  return { system, prompt };
+}
+
+/** What someone meant by their rough reply. Decides how Polish improves it. */
+export function replyIntent(text: string): 'question' | 'congrats' | 'disagree' | 'thanks' | 'remark' {
+  const t = text.trim().toLowerCase();
+  if (/\b(disagree|don'?t agree|not sure|doubt|won'?t work|doesn'?t work|can'?t afford|isn'?t|aren'?t|wrong|overrated|but)\b/.test(t)) return 'disagree';
+  if (/\b(congrat|congrats|well done|kudos|proud of|amazing|awesome|great news)\b/.test(t)) return 'congrats';
+  if (/\b(thank|thanks|thx)\b/.test(t)) return 'thanks';
+  if (/\?$/.test(t) || /^(who|what|when|where|why|how|will|would|can|could|is|are|do|does|did|should|any|which)\b/.test(t)) return 'question';
+  return 'remark';
+}
+
+const INTENT_TASK: Record<ReturnType<typeof replyIntent>, string> = {
+  question: 'They are asking a question. Write one short warm line that reacts to the post, then ask THE SAME question clearly and politely. Ask nothing else.',
+  congrats: 'They are congratulating. Write a warm, specific congratulation that names what it is for (from the post). One or two sentences. No questions, no invitations.',
+  disagree: 'They disagree. Keep their stance and their reason, say it politely and clearly, and acknowledge the post\'s point first in a few words. Do not soften it into agreement.',
+  thanks: 'They are thanking the author. Say thanks warmly and mention what for (from the post). One or two sentences.',
+  remark: 'Keep their point and make it a clear, natural, friendly reply of one or two sentences.',
+};
+
+/** Polish → "Improved": the best version of what they meant. (Light touch is done in code.) */
+const POLISH_TASK = (text: string, hasPost: boolean) => `THE REPLY above is the person's OWN rough reply. Rewrite it as the best version of what THEY mean.
+${INTENT_TASK[replyIntent(text)]}
+${hasPost ? 'Mention one concrete detail from the post if it fits naturally. Never repeat or quote sentences from the post.' : ''}
+Do not add new facts, numbers, experiences or invitations. Normal sentence case.`;
+
+/** Turn 👍/👎 and rewrite habits into lines for the comment prompt. */
+export function feedbackBlock(f?: DraftFeedback): string {
+  if (!f) return '';
+  const lines: string[] = [];
+  const habit: Record<string, string> = {
+    Shorter: 'They usually want replies shorter than you would write.',
+    Warmer: 'They like replies warmer and more personal.',
+    Funnier: 'They like a light touch of humour.',
+    Expert: 'They like replies that show expertise with a precise detail.',
+    Question: 'They like ending with a question to the author.',
+  };
+  const total = Object.values(f.rewrites).reduce((a, b) => a + b, 0);
+  for (const [k, n] of Object.entries(f.rewrites)) if (n >= 3 && n / Math.max(total, 1) >= 0.25 && habit[k]) lines.push(`- ${habit[k]}`);
+  const liked = f.liked.slice(-2), disliked = f.disliked.slice(-2);
+  if (liked.length) lines.push(`Replies they liked (aim for this):\n${liked.map((d) => `- ${truncate(d.text, 140)}`).join('\n')}`);
+  if (disliked.length) lines.push(`Replies they rejected (avoid this style):\n${disliked.map((d) => `- ${truncate(d.text, 140)}`).join('\n')}`);
+  return lines.length ? `\nWHAT THEY TOLD US ABOUT PAST DRAFTS\n${lines.join('\n')}\n` : '';
 }

@@ -51,6 +51,9 @@ export default defineConfig({
       'https://trends.google.com/*',
       'https://www.reddit.com/*',
       'https://generativelanguage.googleapis.com/*',
+      // Fact-checking your own replies (Polish): search keywords only.
+      'https://en.wikipedia.org/*',
+      'https://hn.algolia.com/*',
     ],
     optional_host_permissions: ['https://*/*', 'http://*/*'],
     action: { default_title: 'Frontrow' },

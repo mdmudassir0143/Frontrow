@@ -1,7 +1,8 @@
 // Messages between content scripts and the background worker.
 import type { Draft, MemoryEvent, Platform, PostIdea, ScrapedPost, Settings } from './types';
-import type { CustomPostRequest, CustomPostResult, ScoreResult } from './engine';
+import type { CustomPostRequest, CustomPostResult, RewriteRequest, ScoreResult } from './engine';
 import type { AIStatus } from './ai';
+import type { FactCheck } from './factcheck';
 
 export type Request =
   | { type: 'posts:seen'; posts: ScrapedPost[] }
@@ -15,7 +16,9 @@ export type Request =
   | { type: 'ai:status' }
   | { type: 'paused:set'; paused: boolean }
   | { type: 'dashboard:open'; hash?: string }
-  | { type: 'ai:warm' };
+  | { type: 'ai:warm' }
+  | { type: 'theme:set'; theme: Settings['theme'] }
+  | { type: 'identity:detected'; platform: Platform; handle: string };
 
 export interface ResponseMap {
   'posts:seen': Record<string, ScoreResult>;
@@ -30,6 +33,8 @@ export interface ResponseMap {
   'paused:set': { ok: true };
   'dashboard:open': { ok: true };
   'ai:warm': { model: string | null };
+  'theme:set': { ok: true };
+  'identity:detected': { saved: boolean };
 }
 
 export type Reply<T extends Request['type']> = { ok: true; data: ResponseMap[T] } | { ok: false; error: string; help?: string; code?: string };
@@ -45,16 +50,18 @@ export async function send<T extends Request['type']>(msg: Extract<Request, { ty
 
 export type StreamRequest =
   | { kind: 'comment'; postId: string; regenerate?: boolean; post?: ScrapedPost; mode?: 'quick' | 'more' }
-  | { kind: 'custom'; req: CustomPostRequest };
+  | { kind: 'custom'; req: CustomPostRequest }
+  | { kind: 'rewrite'; req: RewriteRequest };
 export type StreamMessage =
   | { type: 'partial'; items: Draft[] }
   | { type: 'done'; data: any }
   | { type: 'error'; error: string; help?: string; code?: string };
 export const STREAM_PORT = 'frontrow-stream';
 
-export function stream(req: Extract<StreamRequest, { kind: 'comment' }>, onPartial: (d: Draft[]) => void): Promise<ResponseMap['suggest:comment']>;
-export function stream(req: Extract<StreamRequest, { kind: 'custom' }>, onPartial: (d: Draft[]) => void): Promise<CustomPostResult>;
-export function stream(req: StreamRequest, onPartial: (d: Draft[]) => void): Promise<any> {
+export function stream(req: Extract<StreamRequest, { kind: 'comment' }>, onPartial: (d: Draft[]) => void, signal?: AbortSignal): Promise<ResponseMap['suggest:comment']>;
+export function stream(req: Extract<StreamRequest, { kind: 'custom' }>, onPartial: (d: Draft[]) => void, signal?: AbortSignal): Promise<CustomPostResult>;
+export function stream(req: Extract<StreamRequest, { kind: 'rewrite' }>, onPartial: (d: Draft[]) => void, signal?: AbortSignal): Promise<{ text: string; model: string; options?: Draft[]; check?: FactCheck }>;
+export function stream(req: StreamRequest, onPartial: (d: Draft[]) => void, signal?: AbortSignal): Promise<any> {
   return new Promise((resolve, reject) => {
     let port: ReturnType<typeof browser.runtime.connect>;
     try {
@@ -72,6 +79,13 @@ export function stream(req: StreamRequest, onPartial: (d: Draft[]) => void): Pro
     port.onDisconnect.addListener(() => {
       if (!settled) reject(Object.assign(new Error('Frontrow was updated — reload this page.'), { help: '' }));
     });
+    // Cancelling closes the channel; the background stops the model for this request.
+    signal?.addEventListener('abort', () => {
+      if (settled) return;
+      settled = true;
+      port.disconnect();
+      reject(Object.assign(new Error('Cancelled.'), { code: 'cancelled' }));
+    }, { once: true });
     port.postMessage(req);
   });
 }

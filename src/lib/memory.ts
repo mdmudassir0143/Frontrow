@@ -3,7 +3,7 @@ import { db, kvGet, kvSet, type WeightMap } from './db';
 import { extractTopics, textSimilarity, countEmoji, cosine, jaccard, tokenize, hashText } from './text';
 import { completeJSON, embed } from './ai';
 import { voiceProfilePrompt } from './prompts';
-import type { EditPair, MemoryEvent, Platform, Settings, VoiceProfile, VoiceSample } from './types';
+import type { EditPair, MemoryEvent, Platform, Settings, VoiceProfile, VoiceSample, DraftFeedback } from './types';
 
 const DAY = 86_400_000;
 const HALF_LIFE_DAYS = 21;
@@ -48,7 +48,26 @@ export async function recordEvent(ev: Omit<MemoryEvent, 't'> & { t?: number }, s
   if (post && event.type === 'comment') await db.posts.update(post.id, { commented: true });
   if (post && event.type === 'dismiss') await db.posts.update(post.id, { dismissed: true });
   if (event.type === 'comment' && event.text) await learnFromOwnComment(event);
+  if (event.type === 'thumbs_up' || event.type === 'thumbs_down' || event.type === 'rewrite') await learnFromFeedback(event);
   return { ok: true };
+}
+
+export const EMPTY_FEEDBACK: DraftFeedback = { liked: [], disliked: [], rewrites: {} };
+
+/** 👍/👎 on a draft, or a rewrite button pressed: kept small and used in every comment prompt. */
+async function learnFromFeedback(e: MemoryEvent) {
+  const f = await kvGet<DraftFeedback>('draftFeedback', EMPTY_FEEDBACK);
+  const item = { angle: e.angle || '', text: (e.text || '').slice(0, 400), t: e.t };
+  if (e.type === 'thumbs_up' && item.text) {
+    f.liked = [...f.liked.filter((x) => x.text !== item.text), item].slice(-20);
+    f.disliked = f.disliked.filter((x) => x.text !== item.text);
+  } else if (e.type === 'thumbs_down' && item.text) {
+    f.disliked = [...f.disliked.filter((x) => x.text !== item.text), item].slice(-20);
+    f.liked = f.liked.filter((x) => x.text !== item.text);
+  } else if (e.type === 'rewrite' && e.angle && e.angle !== 'Polish') {
+    f.rewrites[e.angle] = (f.rewrites[e.angle] || 0) + 1;
+  }
+  await kvSet('draftFeedback', f);
 }
 
 /** The user wrote a comment: save it as a voice sample, and learn from how they edited our draft. */
@@ -88,21 +107,17 @@ export async function addVoiceSamples(samples: { platform: Platform; kind: 'post
 }
 
 /** Writing samples most similar to `text`: embeddings when available, keyword overlap otherwise. */
-export async function retrieveExamples(s: Settings, text: string, k = 4) {
+/**
+ * Your writing samples closest to a text. Matched by shared words at request time: loading the
+ * embedding model here would push the big writing model out of memory on a 16 GB Mac (Ollama keeps
+ * one large model loaded), adding a reload to every draft.
+ */
+export async function retrieveExamples(_s: Settings, text: string, k = 4) {
   const voice = await db.voice.toArray();
   if (!voice.length) return [];
-  const missing = voice.filter((v) => !v.embedding).slice(0, 48);
-  if (missing.length) {
-    const vecs = await embed(s, missing.map((m) => m.text));
-    if (vecs && vecs.length === missing.length) {
-      missing.forEach((m, i) => { m.embedding = vecs[i]; });
-      await db.voice.bulkPut(missing);
-    }
-  }
-  const q = (await embed(s, [text]))?.[0];
   const qTok = tokenize(text);
   const ranked = voice
-    .map((v) => ({ v, s: q && v.embedding ? cosine(q, v.embedding) : jaccard(qTok, tokenize(v.text)) }))
+    .map((v) => ({ v, s: jaccard(qTok, tokenize(v.text)) }))
     .sort((a, b) => b.s - a.s)
     .map((x) => x.v);
   const picked = ranked.slice(0, k);
@@ -168,7 +183,7 @@ export async function consolidate(s: Settings, { force = false } = {}) {
     const samples = await db.voice.orderBy('t').reverse().limit(20).toArray();
     if (samples.length >= 3) {
       try {
-        const { data } = await completeJSON(s, { ...voiceProfilePrompt({ samples, edits: edits.slice(0, 10) }), temperature: 0.3 });
+        const { data } = await completeJSON(s, { ...voiceProfilePrompt({ samples, edits: edits.slice(0, 10) }), temperature: 0.3, priority: 'background' });
         if (data.profile) voice.profile = String(data.profile);
         if (Array.isArray(data.rules)) voice.rules = data.rules.map(String).slice(0, 8);
         voice.updatedAt = now;

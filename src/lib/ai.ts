@@ -15,7 +15,10 @@ const THINKING = /(qwen3|deepseek-r1|gpt-oss|magistral|ornith)/i;
 /** Small, quick models that still write decent comments. Used for comment drafts in "Auto". */
 const FAST_PREFERENCE = ['llama3.2:latest', 'llama3.2:3b', 'qwen3:4b', 'gemma3:4b', 'phi4-mini', 'llama3.2'];
 /** How long Ollama keeps a model in memory after a request, so the next draft starts instantly. */
-const KEEP_ALIVE = '30m';
+/** Prompts are under ~1.5k tokens; a smaller window means a smaller memory footprint. One size for every
+ * request, because a different num_ctx makes Ollama reload the model. */
+const NUM_CTX = 4096;
+const keepAlive = (s: Pick<Settings, 'keepModelLoaded'>) => (s.keepModelLoaded === '30m' ? '30m' : '5m');
 
 export type Purpose = 'fast' | 'quality';
 
@@ -65,13 +68,17 @@ export function pickChatModel(models: OllamaModel[], s: Pick<Settings, 'chatMode
 export function pickModelFor(models: OllamaModel[], s: Pick<Settings, 'chatModel' | 'preferredModel' | 'commentModel'>, purpose: Purpose = 'quality'): string | null {
   const quality = pickChatModel(models, s);
   if (purpose === 'quality') return quality;
+  // Comments, rewrites and Polish: the fast model by default (light on a 16 GB Mac);
+  // 'same' = the writing model; or a specific model you picked in Settings.
   const names = models.filter((m) => !/embed/i.test(m.name)).map((m) => m.name);
   if (s.commentModel === 'same') return quality;
-  if (s.commentModel && names.includes(s.commentModel)) return s.commentModel;
-  for (const p of FAST_PREFERENCE) {
-    const hit = names.find((n) => n === p || (!p.includes(':') && n.startsWith(`${p}:`)));
-    if (hit && !/1b|0\.5b|1\.5b/.test(hit)) return hit;
+  if (!s.commentModel || s.commentModel === 'fast') {
+    for (const p of FAST_PREFERENCE) {
+      const hit = names.find((n) => n === p || (!p.includes(':') && n.startsWith(`${p}:`)));
+      if (hit && !/1b|0\.5b|1\.5b/.test(hit)) return hit;
+    }
   }
+  if (s.commentModel && s.commentModel !== 'same' && names.includes(s.commentModel)) return s.commentModel;
   return quality;
 }
 
@@ -125,51 +132,71 @@ export interface CompleteOpts {
   purpose?: Purpose;
   /** Called with the full text so far, as the model writes it. */
   onText?: (soFar: string) => void;
-  /** Cancels the request (used to make way for something you asked for). */
+  /** Cancels the request (you closed the panel, or something you asked for needs the model). */
   signal?: AbortSignal;
+  /** 'user' = you're waiting for it; 'background' = draft-ahead or housekeeping. */
+  priority?: 'user' | 'background';
+  /** Upper bound on the reply length, so the model can't ramble (and keep the GPU busy). */
+  maxTokens?: number;
 }
+
+// ----- one request at a time -----
+// Several requests at once all share the same GPU (and Chrome's scrolling with it), so each takes far
+// longer. Requests wait their turn; yours go first and stop background work that is running.
+interface Slot { prio: 'user' | 'background'; ctrl: AbortController }
+let running: Slot | null = null;
+const waiting: { prio: Slot['prio']; go: () => void }[] = [];
+
+async function acquire(prio: Slot['prio'], ctrl: AbortController): Promise<Slot> {
+  while (running) {
+    if (prio === 'user' && running.prio === 'background') running.ctrl.abort();
+    await new Promise<void>((go) => waiting.push({ prio, go }));
+    if (ctrl.signal.aborted) throw new AIError('failed', 'Cancelled.');
+  }
+  running = { prio, ctrl };
+  return running;
+}
+function release(slot: Slot) {
+  if (running === slot) running = null;
+  const i = waiting.findIndex((w) => w.prio === 'user');
+  const next = waiting.splice(i >= 0 ? i : 0, 1)[0];
+  next?.go();
+}
+/** True while the model is busy with something (draft-ahead uses this to stay out of the way). */
+export const aiBusy = () => !!running || waiting.length > 0;
 
 async function ollamaChat(s: Settings, o: CompleteOpts) {
   const model = pickModelFor(await ollamaModels(s), s, o.purpose);
   if (!model) throw new AIError('no_model', 'No chat model installed in Ollama.', `Run: ollama pull ${s.preferredModel}`);
+  const options: Record<string, unknown> = { temperature: o.temperature ?? (o.purpose === 'fast' ? 0.6 : 0.8), num_ctx: NUM_CTX };
+  if (o.maxTokens) options.num_predict = o.maxTokens;
   const payload: Record<string, unknown> = {
     model,
-    stream: !!o.onText,
-    keep_alive: KEEP_ALIVE,
+    stream: true, // always streamed, so a cancel stops the model right away
+    keep_alive: keepAlive(s),
     messages: [{ role: 'system', content: o.system }, { role: 'user', content: o.prompt }],
-    // Comments are short: a smaller context window is faster and lighter on memory.
-    options: { temperature: o.temperature ?? (o.purpose === 'fast' ? 0.6 : 0.8), num_ctx: o.purpose === 'fast' ? 4096 : 8192 },
+    options,
   };
   if (o.json) payload.format = 'json';
   if (THINKING.test(model)) payload.think = false;
 
-  if (!o.onText) {
-    const r = await fetchJSON(`${s.ollamaUrl}/api/chat`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-    }, 240_000);
-    if (!r.ok) throw new AIError('failed', `Ollama error ${r.status}: ${r.body.error || r.body.raw || ''}`.trim());
-    return { text: String(r.body.message?.content || ''), model };
-  }
-
-  // Streaming: Ollama sends one JSON object per line.
   const ctrl = new AbortController();
-  o.signal?.addEventListener('abort', () => ctrl.abort());
+  const onAbort = () => ctrl.abort();
+  o.signal?.addEventListener('abort', onAbort);
   if (o.signal?.aborted) throw new AIError('failed', 'Cancelled.');
-  let idle = setTimeout(() => ctrl.abort(), 120_000);
-  const res = await fetch(`${s.ollamaUrl}/api/chat`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: ctrl.signal,
-  }).catch(() => { throw new AIError('offline', 'Ollama is not running.', 'Open the Ollama app and try again.'); });
-  if (!res.ok || !res.body) {
-    clearTimeout(idle);
-    throw new AIError('failed', `Ollama error ${res.status}: ${await res.text().catch(() => '')}`.trim());
-  }
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  let text = '';
+  const slot = await acquire(o.priority ?? 'user', ctrl);
+  let idle = setTimeout(() => ctrl.abort(), 240_000); // a 9B model may take a while to load and start
   try {
+    const res = await fetch(`${s.ollamaUrl}/api/chat`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: ctrl.signal,
+    }).catch(() => { throw new AIError(ctrl.signal.aborted ? 'failed' : 'offline', ctrl.signal.aborted ? 'Cancelled.' : 'Ollama is not running.', ctrl.signal.aborted ? undefined : 'Open the Ollama app and try again.'); });
+    if (!res.ok || !res.body) throw new AIError('failed', `Ollama error ${res.status}: ${await res.text().catch(() => '')}`.trim());
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    let text = '';
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.read().catch(() => { throw new AIError('failed', 'Cancelled.'); });
       if (done) break;
       clearTimeout(idle);
       idle = setTimeout(() => ctrl.abort(), 60_000);
@@ -182,13 +209,15 @@ async function ollamaChat(s: Settings, o: CompleteOpts) {
         const msg = JSON.parse(line);
         if (msg.error) throw new AIError('failed', `Ollama error: ${msg.error}`);
         const piece = msg.message?.content || '';
-        if (piece) { text += piece; o.onText(text); }
+        if (piece) { text += piece; o.onText?.(text); }
       }
     }
+    return { text, model };
   } finally {
     clearTimeout(idle);
+    o.signal?.removeEventListener('abort', onAbort);
+    release(slot);
   }
-  return { text, model };
 }
 
 /** Load the model into memory ahead of time so the first draft doesn't wait for it. */
@@ -197,7 +226,7 @@ export async function warmUp(s: Settings, purpose: Purpose = 'fast') {
   const model = pickModelFor(await ollamaModels(s), s, purpose);
   if (!model) return null;
   await fetchJSON(`${s.ollamaUrl}/api/generate`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, keep_alive: KEEP_ALIVE }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, keep_alive: keepAlive(s), options: { num_ctx: NUM_CTX } }),
   }, 120_000);
   return model;
 }
@@ -253,7 +282,8 @@ function unescape(s: string) {
 
 export async function completeJSON<T = any>(s: Settings, o: CompleteOpts): Promise<{ data: T; model: string }> {
   const { text, model } = await complete(s, { ...o, json: true });
-  const data = parseLooseJSON(text);
+  // A length cap can cut the JSON short: keep the replies that were complete.
+  const data = parseLooseJSON(text) ?? (partialItems(text).length ? { drafts: partialItems(text).filter((d) => d.text.trim()) } : null);
   if (!data) throw new AIError('failed', 'The model returned something that was not valid JSON. Try regenerating.');
   return { data, model };
 }

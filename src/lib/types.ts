@@ -40,7 +40,8 @@ export interface StoredPost extends ScrapedPost {
 
 export type EventType =
   | 'dwell' | 'skip' | 'expand' | 'like' | 'save' | 'repost' | 'comment'
-  | 'copy' | 'open' | 'regenerate' | 'dismiss';
+  | 'copy' | 'open' | 'regenerate' | 'dismiss'
+  | 'thumbs_up' | 'thumbs_down' | 'rewrite';
 
 export interface MemoryEvent {
   id?: number;
@@ -53,6 +54,15 @@ export interface MemoryEvent {
   seconds?: number;
   text?: string;
   url?: string;
+  /** Draft angle (Supportive, Short...) or rewrite action (Shorter, Warmer...). */
+  angle?: string;
+}
+
+/** What you told Frontrow about its drafts: 👍/👎 and which rewrite buttons you use. */
+export interface DraftFeedback {
+  liked: { angle: string; text: string; t: number }[];
+  disliked: { angle: string; text: string; t: number }[];
+  rewrites: Record<string, number>;
 }
 
 export interface VoiceSample {
@@ -144,10 +154,24 @@ export interface Settings {
   weights: { topic: number; recency: number; velocity: number; crowd: number; author: number };
   paused: boolean;
   retentionDays: number;
-  /** Open comment suggestions when you expand a post, click Comment, or open a single post. */
+  /** Old on/off switch, kept so earlier settings still load. Use suggestMode. */
   autoSuggest: boolean;
+  /**
+   * When you engage with a post (expand it, click Comment, type a reply):
+   * 'quiet' = write replies in the background and show "replies ready" on the post and by the comment box;
+   * 'panel' = open the drafts panel; 'off' = only when you click a badge.
+   */
+  suggestMode: 'quiet' | 'panel' | 'off';
   /** '' = auto (a fast model for comments), 'same' = the writing model, or a model name. */
   commentModel: string;
-  /** Write drafts in the background for high-scoring posts while you scroll. */
+  /** Old draft-ahead switch (was on by default). Replaced by draftAhead. */
   prefetch: boolean;
+  /** Write drafts for the very best posts while you're idle (off by default: it competes for the GPU). */
+  draftAhead: boolean;
+  /** How long the model stays in memory after use. 5 min frees ~6 GB sooner; 30 min means fewer reloads. */
+  keepModelLoaded: '5m' | '30m';
+  /** 'auto' follows your Mac (and, on LinkedIn/X, the site's own theme). */
+  theme: 'auto' | 'light' | 'dark';
+  /** Polish checks factual claims in your own reply against Wikipedia and Hacker News. */
+  factCheck: boolean;
 }

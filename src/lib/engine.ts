@@ -1,13 +1,14 @@
 // The app's core operations, shared by the background worker and the dashboard.
 import { db, kvGet, kvSet, type WeightMap } from './db';
 import { getSettings, nicheList, linkedinSlug, xHandle } from './settings';
-import { extractTopics, hashText, humanizeComment, jaccard, scrubCliches, tokenize } from './text';
+import { dropEchoes, dropUnknownCodes, lightFix, extractTopics, hashText, humanizeComment, jaccard, scrubCliches, tokenize } from './text';
 import { scorePost } from './scoring';
-import { completeJSON, partialItems } from './ai';
-import { commentPrompt, customPostPrompt, ideasPrompt } from './prompts';
-import { addVoiceSamples, getVoice, retrieveExamples } from './memory';
+import { aiBusy, completeJSON, partialItems } from './ai';
+import { commentAngles, commentPrompt, customPostPrompt, ideasPrompt, rewritePrompt, type RewriteAction } from './prompts';
+import { EMPTY_FEEDBACK, addVoiceSamples, getVoice, recordEvent, retrieveExamples } from './memory';
 import { getTrends } from './trends';
-import type { Draft, HumanComment, PostIdea, ScrapedPost, Settings, StoredPost } from './types';
+import { claimQuery, findSources, judgeClaim, looksFactual, type FactCheck } from './factcheck';
+import type { Draft, DraftFeedback, HumanComment, PostIdea, ScrapedPost, Settings, StoredPost } from './types';
 
 export interface ScoreResult { score: number; reasons: string[]; hot: boolean; mine: boolean }
 
@@ -89,13 +90,24 @@ export async function rescoreAll() {
 
 type Partial = (drafts: Draft[]) => void;
 /** Bump when the comment prompt changes, so drafts written with an older one are rewritten. */
-const COMMENT_PROMPT_V = 4;
+const COMMENT_PROMPT_V = 5;
 interface InFlight { promise: Promise<CommentResult>; listeners: Set<Partial>; last: Draft[]; background: boolean; ctrl: AbortController }
 const inFlight = new Map<string, InFlight>();
 let lastInteractive = 0;
 
-function cleanDrafts(raw: { angle?: string; text?: string }[]): Draft[] {
+/** When a waiting viewer goes away, stop the drafts if nobody else is waiting for them. */
+function cancelWith(entry: InFlight, signal?: AbortSignal, listener?: Partial) {
+  signal?.addEventListener('abort', () => {
+    if (listener) entry.listeners.delete(listener);
+    if (!entry.listeners.size) entry.ctrl.abort();
+  }, { once: true });
+}
+
+function cleanDrafts(raw: { angle?: string; text?: string }[], angles: string[] = []): Draft[] {
   return raw
+    // Small models sometimes put the reply in "angle" and leave "text" empty: recover it.
+    .map((d, i) => (d && !String(d.text ?? '').trim() && String(d.angle ?? '').length > 25
+      ? { angle: angles[i] || 'Draft', text: String(d.angle) } : d))
     .filter((d) => d && typeof d.text === 'string' && d.text.trim())
     .map((d) => ({ angle: String(d.angle || 'Draft'), text: humanizeComment(String(d.text).trim()) }))
     .filter((d) => d.text.length > 3 && d.text.toLowerCase() !== d.angle.toLowerCase())
@@ -119,8 +131,10 @@ export interface CommentResult { drafts: Draft[]; model: string; usedComments?: 
  * Comment drafts. `quick` (default) writes the two best replies fast; `more` adds the other angles
  * to what's cached. Background calls (draft-ahead) give way to anything you ask for.
  */
-export async function suggestComments(postId: string, { regenerate = false, post: given, onPartial, background = false, mode = 'quick' }: {
+export async function suggestComments(postId: string, { regenerate = false, post: given, onPartial, background = false, mode = 'quick', signal }: {
   regenerate?: boolean; post?: ScrapedPost; onPartial?: Partial; background?: boolean; mode?: 'quick' | 'more';
+  /** You closed the panel or moved on: stop, unless someone else is still waiting for the same drafts. */
+  signal?: AbortSignal;
 } = {}): Promise<CommentResult> {
   const key = `comment:${postId}`;
   const flightKey = `${key}:${mode}`;
@@ -132,14 +146,11 @@ export async function suggestComments(postId: string, { regenerate = false, post
     if (fresh) return { drafts: fresh.drafts!, model: fresh.model, usedComments: fresh.usedComments ?? 0, complete: !!fresh.complete };
     const running = inFlight.get(flightKey);
     if (running) {
-      if (running.background && !background && !running.last.length) {
-        // Draft-ahead started this but hasn't written anything yet: the fast model will beat it.
-        running.ctrl.abort();
-      } else {
-        if (onPartial) { running.listeners.add(onPartial); if (running.last.length) onPartial(running.last); }
-        running.background = running.background && background;
-        return running.promise.finally(() => onPartial && running.listeners.delete(onPartial));
-      }
+      // Join it (often started by draft-ahead) and see its words as they arrive.
+      if (onPartial) { running.listeners.add(onPartial); if (running.last.length) onPartial(running.last); }
+      running.background = running.background && background;
+      cancelWith(running, signal, onPartial);
+      return running.promise.finally(() => onPartial && running.listeners.delete(onPartial));
     }
   }
   if (mode === 'more') {
@@ -162,13 +173,18 @@ export async function suggestComments(postId: string, { regenerate = false, post
   const entry: InFlight = { promise: null as any, listeners: new Set(onPartial ? [onPartial] : []), last: [], background, ctrl: new AbortController() };
   entry.promise = (async () => {
     const s = await getSettings();
-    const [voice, examples, humanExamples] = await Promise.all([getVoice(), retrieveExamples(s, post.text, 3), humanExamplesFor(post)]);
+    const [voice, examples, humanExamples, feedback] = await Promise.all([
+      getVoice(), retrieveExamples(s, post.text, 3), humanExamplesFor(post), kvGet<DraftFeedback>('draftFeedback', EMPTY_FEEDBACK),
+    ]);
     const { data, model } = await completeJSON<{ drafts: Draft[] }>(s, {
-      ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: base }),
+      ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: base, feedback }),
       // Always the comment model, also for draft-ahead: on a 16 GB Mac Ollama holds only one large
       // model, so drafting ahead with a different one would evict the model you're about to need.
       purpose: 'fast',
       signal: entry.ctrl.signal,
+      priority: background ? 'background' : 'user',
+      // Short replies only: 2 (or 3) of them, so the model can't keep the GPU busy rambling.
+      maxTokens: mode === 'more' ? 360 : 260,
       onText: (soFar) => {
         const items = partialItems(soFar);
         if (!items.length) return;
@@ -176,7 +192,10 @@ export async function suggestComments(postId: string, { regenerate = false, post
         entry.listeners.forEach((l) => l(entry.last));
       },
     });
-    const added = cleanDrafts(Array.isArray(data.drafts) ? data.drafts : []);
+    const sources = `${post.text} ${(post.comments || []).map((c) => c.text).join(' ')} ${s.niche} ${s.goals} ${s.audience} ${s.name}`;
+    const added = cleanDrafts(Array.isArray(data.drafts) ? data.drafts : [], commentAngles(post.platform, post.text, mode))
+      .map((d) => ({ ...d, text: dropUnknownCodes(d.text, sources) }))
+      .filter((d) => d.text.length > 3);
     if (!added.length) throw new Error('The model did not return any drafts. Try again.');
     const drafts = [...base, ...added].slice(0, 6);
     const usedComments = post.comments?.length ?? 0;
@@ -185,6 +204,7 @@ export async function suggestComments(postId: string, { regenerate = false, post
     return { drafts, model, usedComments, complete };
   })();
   inFlight.set(flightKey, entry);
+  cancelWith(entry, signal, onPartial);
   try {
     return await entry.promise;
   } finally {
@@ -192,20 +212,104 @@ export async function suggestComments(postId: string, { regenerate = false, post
   }
 }
 
-// Draft-ahead: while you scroll, write drafts for the best posts so they're ready when you open one.
+// ---------- Rewrite a draft (Shorter, Warmer...) or polish your own reply ----------
+
+export interface RewriteRequest { text: string; action: RewriteAction; postId?: string; post?: ScrapedPost; platform?: 'linkedin' | 'x' }
+
+export async function rewriteComment(req: RewriteRequest, onPartial?: (items: Draft[]) => void, signal?: AbortSignal): Promise<{ text: string; model: string; options?: Draft[]; check?: FactCheck }> {
+  if (!req.text.trim()) throw new Error(req.action === 'Polish' ? 'Type your reply first.' : 'Nothing to rewrite.');
+  lastInteractive = Date.now();
+  for (const [k, f] of inFlight) if (f.background) { f.ctrl.abort(); prefetchQueue.unshift(k.slice('comment:'.length, k.lastIndexOf(':'))); }
+  const s = await getSettings();
+  const post = (req.postId ? await db.posts.get(req.postId) : undefined) ?? req.post;
+  const voice = await getVoice();
+  // Your own reply states a fact? Look it up first (Wikipedia, Hacker News) so the polish is accurate.
+  const checking = req.action === 'Polish' && s.factCheck && looksFactual(req.text);
+  const evidence = checking ? await findSources(req.text) : [];
+  // The verdict is decided in code from the source sentences; the model only writes the reply.
+  const judged = checking ? judgeClaim(req.text, evidence) : undefined;
+  const { data, model } = await completeJSON<{ drafts: Draft[] }>(s, {
+    ...rewritePrompt({
+      settings: s, voice, text: req.text, action: req.action, post,
+      sources: judged?.best ? [judged.best] : evidence.length ? evidence.slice(0, 1) : undefined,
+      verdict: judged?.verdict,
+    }),
+    purpose: 'fast',
+    signal,
+    maxTokens: 220,
+    // A fact-based reply should be steady, not creative.
+    ...(judged ? { temperature: 0.2 } : {}),
+    onText: onPartial && ((soFar) => {
+      const items = partialItems(soFar);
+      if (!items[0]?.text) return;
+      onPartial(req.action === 'Question' ? [{ angle: 'Question', text: `${req.text.trim()} ${items[0].text}` }] : items);
+    }),
+  });
+  const raw = String((Array.isArray(data.drafts) ? data.drafts[0]?.text : (data as any).text) || '').trim();
+  const sources = `${req.text} ${post?.text || ''} ${s.niche} ${s.goals} ${s.audience} ${s.name} ${evidence.map((e) => e.snippet).join(' ')}`;
+  let text: string;
+  if (req.action === 'Polish') {
+    // Improved: the model's rewrite, with the usual guards plus no parroting of the post.
+    // Light touch: your own words, fixed in code (capitals, apostrophes, "u", punctuation).
+    let improved = dropEchoes(dropUnknownCodes(humanizeComment(raw), sources), post?.text || '');
+    if (judged && judged.verdict !== 'unknown' && judged.verdict !== 'supported') {
+      // The sources disagree: suggest the sourced fact instead of repeating the claim.
+      improved = `Small correction: ${judged.note.replace(/^(The|A|An|In|On|Since) /, (w) => w.toLowerCase())}`;
+    } else if (judged?.verdict === 'supported' && (!improved || !/[.!?)"']$/.test(improved.trim()))) {
+      improved = judged.note; // the rewrite got filtered away or came back unfinished
+    } else if (judged?.verdict === 'unknown') {
+      // Can't verify: the rewrite must still say what they said (keep their key terms), or use their words.
+      const terms = tokenize(claimQuery(req.text));
+      const kept = terms.filter((t) => improved.toLowerCase().includes(t)).length;
+      if (!improved || kept < Math.ceil(terms.length * 0.66)) improved = lightFix(req.text);
+    }
+    const light = lightFix(req.text);
+    const options = [
+      improved && { angle: 'Improved', text: improved },
+      light.toLowerCase() !== improved.toLowerCase() && { angle: 'Light touch', text: light },
+    ].filter(Boolean) as Draft[];
+    if (!s.paused) await recordEvent({ type: 'rewrite', angle: 'Polish', postId: req.postId, platform: post?.platform ?? req.platform }, s);
+    // Only show a check when the sources actually said something; "couldn't verify" is just noise.
+    const check: FactCheck | undefined = judged && judged.verdict !== 'unknown' ? { verdict: judged.verdict, note: judged.note, sources: evidence } : undefined;
+    return { text: options[0].text, model, options, check };
+  } else if (req.action === 'Question') {
+    // The model writes only the question; your reply is kept exactly.
+    const q = dropUnknownCodes(humanizeComment(raw), sources);
+    text = q ? `${req.text.trim().replace(/\s+$/, '')} ${q}` : '';
+  } else {
+    text = dropUnknownCodes(humanizeComment(raw), sources);
+    if (req.action === 'Shorter' && text.length >= req.text.trim().length * 0.9) {
+      // The model didn't shorten it: keep the first sentence of the original instead.
+      const first = req.text.trim().split(/(?<=[.!?])\s+/)[0];
+      text = first.length < req.text.trim().length ? first : text;
+    }
+  }
+  if (!text) throw new Error('The model did not return a rewrite. Try again.');
+  if (!s.paused) await recordEvent({ type: 'rewrite', angle: req.action, postId: req.postId, platform: post?.platform ?? req.platform }, s);
+  return { text, model };
+}
+
+// Draft-ahead (off by default): only when you've been idle a while, for the very best posts, and
+// rarely, so the model isn't competing with you or with Chrome for the GPU.
 const prefetchQueue: string[] = [];
 let prefetching = false;
+let lastActivity = 0;
+const prefetchedAt: number[] = [];
+const IDLE_MS = 20_000, MAX_PER_10_MIN = 2, MIN_SCORE = 75;
+
+/** Called whenever you're active on LinkedIn/X (scrolling, clicking). */
+export function noteActivity() { lastActivity = Date.now(); }
 
 export async function prefetchHot(results: Record<string, ScoreResult>) {
   const s = await getSettings();
-  if (!s.prefetch || s.paused) return;
-  const hot = Object.entries(results).filter(([, r]) => r.hot && !r.mine).sort((a, b) => b[1].score - a[1].score).map(([id]) => id);
-  for (const id of hot) {
+  if (!s.draftAhead || s.paused) return;
+  const best = Object.entries(results).filter(([, r]) => r.hot && !r.mine && r.score >= MIN_SCORE).sort((a, b) => b[1].score - a[1].score).map(([id]) => id);
+  for (const id of best) {
     if (prefetchQueue.includes(id) || inFlight.has(`comment:${id}:quick`)) continue;
     if ((await db.suggestions.get(`comment:${id}`))?.v === COMMENT_PROMPT_V) continue;
     prefetchQueue.push(id);
   }
-  prefetchQueue.splice(4); // keep it to the few best; the feed moves on
+  prefetchQueue.splice(MAX_PER_10_MIN); // the feed moves on; only the newest best ones matter
   if (!prefetching) runPrefetch();
 }
 
@@ -213,11 +317,14 @@ async function runPrefetch() {
   prefetching = true;
   try {
     while (prefetchQueue.length) {
-      // Give way to anything you asked for yourself.
-      while ([...inFlight.values()].some((f) => !f.background) || Date.now() - lastInteractive < 4000) {
-        await new Promise((r) => setTimeout(r, 1500));
+      // Wait until you've stopped scrolling for a while and nothing else needs the model.
+      const recent = () => prefetchedAt.filter((t) => Date.now() - t < 600_000).length;
+      while (Date.now() - lastActivity < IDLE_MS || aiBusy() || recent() >= MAX_PER_10_MIN) {
+        if (!prefetchQueue.length) return;
+        await new Promise((r) => setTimeout(r, 3000));
       }
       const id = prefetchQueue.shift()!;
+      prefetchedAt.push(Date.now());
       await suggestComments(id, { background: true }).catch(() => {});
     }
   } finally {
@@ -286,13 +393,15 @@ export async function postIdeas({ regenerate = false } = {}): Promise<{ ideas: P
 export interface CustomPostRequest { platform: 'linkedin' | 'x'; topic: string; details?: string; style: string; length: string }
 export interface CustomPostResult extends CustomPostRequest { id: string; t: number; model: string; posts: Draft[] }
 
-export async function customPost(req: CustomPostRequest, onPartial?: (posts: Draft[]) => void): Promise<CustomPostResult> {
+export async function customPost(req: CustomPostRequest, onPartial?: (posts: Draft[]) => void, signal?: AbortSignal): Promise<CustomPostResult> {
   if (!req.topic.trim()) throw new Error('Give a topic first.');
   const s = await getSettings();
   const [voice, examples] = await Promise.all([getVoice(), retrieveExamples(s, `${req.topic} ${req.details || ''}`, 4)]);
   const { data, model } = await completeJSON<{ posts: Draft[] }>(s, {
     ...customPostPrompt({ settings: s, voice, examples, ...req }),
     purpose: 'quality',
+    signal,
+    maxTokens: 1400,
     onText: onPartial && ((soFar) => { const items = partialItems(soFar); if (items.length) onPartial(items); }),
   });
   const posts = (Array.isArray(data.posts) ? data.posts : [])

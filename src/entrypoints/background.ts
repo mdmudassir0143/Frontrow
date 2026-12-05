@@ -1,5 +1,5 @@
-import { getSettings, nicheList } from '@/lib/settings';
-import { ingestPosts, suggestComments, setPaused, postIdeas, customPost, prefetchHot } from '@/lib/engine';
+import { getSettings, nicheList, saveSettings } from '@/lib/settings';
+import { ingestPosts, suggestComments, setPaused, postIdeas, customPost, prefetchHot, rewriteComment, rescoreAll, noteActivity } from '@/lib/engine';
 import { recordEvent, addVoiceSamples, consolidate } from '@/lib/memory';
 import { aiStatus, warmUp } from '@/lib/ai';
 import { getTrends } from '@/lib/trends';
@@ -25,10 +25,21 @@ let lastBuildCheck = 0;
 async function checkForNewBuild() {
   if (!UNPACKED || Date.now() - lastBuildCheck < 4000) return;
   lastBuildCheck = Date.now();
+  const read = async (path: string) => {
+    const r = await fetch(browser.runtime.getURL(path as any), { cache: 'no-store' });
+    if (!r.ok) throw new Error(path);
+    return r.text();
+  };
   try {
-    const r = await fetch(browser.runtime.getURL('/build-id.txt' as any), { cache: 'no-store' });
-    const id = (await r.text()).trim();
-    if (id && id !== __FRONTROW_BUILD__) browser.runtime.reload();
+    const id = (await read('/build-id.txt')).trim();
+    if (!id || id === __FRONTROW_BUILD__) return;
+    // A build writes many files. Reloading half-way makes Chrome disable the extension, so wait until
+    // the build has settled: same id twice, a manifest that parses, and a non-empty background script.
+    await new Promise((r) => setTimeout(r, 6000));
+    if ((await read('/build-id.txt')).trim() !== id) return; // still building; next check will catch it
+    JSON.parse(await read('/manifest.json'));
+    if ((await read('/background.js')).length < 1000) return;
+    browser.runtime.reload();
   } catch { /* mid-build; try again later */ }
 }
 
@@ -55,12 +66,22 @@ async function warmIfIdle() {
 async function handle(msg: Request): Promise<unknown> {
   switch (msg.type) {
     case 'posts:seen': {
+      noteActivity();
       const results = await ingestPosts(msg.posts.slice(0, 50));
       prefetchHot(results).catch(() => {});
       return results;
     }
     case 'ai:warm': return { model: await warmIfIdle() };
-    case 'event': return recordEvent(msg.event, await getSettings());
+    case 'theme:set': await saveSettings({ theme: msg.theme }); return { ok: true };
+    case 'identity:detected': {
+      // Fill your handle in only if you haven't set one, so your own posts aren't scored as others'.
+      const cur = await getSettings();
+      if (msg.platform !== 'x' || cur.xHandle || !/^[A-Za-z0-9_]{1,15}$/.test(msg.handle)) return { saved: false };
+      await saveSettings({ xHandle: msg.handle });
+      await rescoreAll();
+      return { saved: true };
+    }
+    case 'event': noteActivity(); return recordEvent(msg.event, await getSettings());
     case 'own:samples': return { added: (await getSettings()).paused ? 0 : await addVoiceSamples(msg.samples) };
     case 'suggest:comment': return suggestComments(msg.postId, { regenerate: msg.regenerate, post: msg.post });
     case 'post:focus': await kvSet('focusPost', { id: msg.postId, platform: msg.platform, t: Date.now() }); return { ok: true };
@@ -93,14 +114,18 @@ export default defineBackground(() => {
   browser.runtime.onConnect.addListener((port) => {
     if (port.name !== STREAM_PORT) return;
     let open = true;
-    port.onDisconnect.addListener(() => { open = false; });
+    // The page closed the panel, moved to another post or went away: stop the work.
+    const cancel = new AbortController();
+    port.onDisconnect.addListener(() => { open = false; cancel.abort(); });
     const post = (m: StreamMessage) => { if (open) port.postMessage(m); };
     port.onMessage.addListener(async (req: StreamRequest) => {
       const onPartial = (items: { angle: string; text: string }[]) => post({ type: 'partial', items });
       try {
         const data = req.kind === 'comment'
-          ? await suggestComments(req.postId, { regenerate: req.regenerate, post: req.post, onPartial, mode: req.mode })
-          : await customPost(req.req, onPartial);
+          ? await suggestComments(req.postId, { regenerate: req.regenerate, post: req.post, onPartial, mode: req.mode, signal: cancel.signal })
+          : req.kind === 'rewrite'
+            ? await rewriteComment(req.req, onPartial, cancel.signal)
+            : await customPost(req.req, onPartial, cancel.signal);
         post({ type: 'done', data });
       } catch (e: any) {
         post({ type: 'error', error: e?.message || String(e), help: e?.help, code: e?.code });

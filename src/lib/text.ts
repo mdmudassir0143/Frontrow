@@ -121,6 +121,8 @@ const MADE_UP = new RegExp([
   // "I have / I've got / I own ..." only when it's about money or holdings
   String.raw`\b(I'?ve got|I have|I own|I hold|I bought|I invested|I'?m (invested|holding|all in))\b[^.!?]{0,30}(\$|\d|\btokens?\b|\bcoins?\b|\bbags?\b|\bwallet\b|\bportfolio\b|\bshares\b|\bstake\b|\bposition\b)`,
   String.raw`\bmy (?:[\w$-]+\s+){0,2}(wallet|portfolio|bags?|holdings|tokens|coins|investments?|position)\b`,
+  // "we're building X", "our startup": small models slip into the post author's shoes
+  String.raw`\b(we'?re|we are|I'?m|I am) (building|launching|shipping|developing|working on)\b|\bwe (built|launched|shipped|raised)\b|\bwe'?ve (been working|been building|had|built|added|launched|shipped)\b|\bour (startup|company|product|platform|app|team|customers|users)\b`,
   String.raw`\b(I|my)\b[^.!?]{0,40}(\$\s?\d[\d,.]*\s?[kKmM]?|\d[\d,.]*\s?(tokens|coins|ALGO|BTC|ETH|SOL)\b)`,
 ].join('|'), 'i');
 
@@ -128,5 +130,57 @@ const MADE_UP = new RegExp([
 export function dropInventions(text: string): string {
   const parts = text.split(/(?<=[.!?])\s+/);
   const kept = parts.filter((p) => !MADE_UP.test(p));
+  return kept.join(' ').trim();
+}
+
+/**
+ * Drop sentences with code-like names (letters + digits, e.g. "K5112", "GPT-7") that appear nowhere in
+ * the sources (post, profile, original text). Small models garble or invent these.
+ */
+export function dropUnknownCodes(text: string, sources: string): string {
+  const known = sources.toLowerCase();
+  const parts = text.split(/(?<=[.!?])\s+/);
+  const kept = parts.filter((p) => {
+    const codes = p.match(/\b[a-z]+[-]?\d+[a-z0-9]*\b|\b\d+[a-z]+[a-z0-9]*\b/gi) || [];
+    return codes.every((c) => /^\d+(k|m|s|x|h|d|th|st|nd|rd|am|pm)$/i.test(c) || known.includes(c.toLowerCase()));
+  });
+  return kept.length ? kept.join(' ').trim() : '';
+}
+
+const CONTRACTIONS: Record<string, string> = {
+  dont: "don't", cant: "can't", wont: "won't", isnt: "isn't", doesnt: "doesn't", didnt: "didn't", arent: "aren't",
+  wasnt: "wasn't", couldnt: "couldn't", shouldnt: "shouldn't", wouldnt: "wouldn't", im: "I'm", ive: "I've", ill: "I'll", id: "I'd",
+  thats: "that's", whats: "what's", theyre: "they're", youre: "you're", u: 'you', ur: 'your', pls: 'please', thx: 'thanks',
+};
+
+/** Minimal clean-up of someone's own words: capitals, apostrophes, "u", end punctuation. Nothing else. */
+export function lightFix(text: string): string {
+  let t = text.trim().replace(/\s+/g, ' ');
+  // Caps Lock slips: "WAs" -> "was", and a shouted first word before one ("IT WAs" -> "it was").
+  if (/\b[A-Z]{2,}[a-z]+\b/.test(t)) {
+    t = t.replace(/\b[A-Z]{2,}[a-z]+\b/g, (w) => w.toLowerCase()).replace(/^[A-Z]{2,}\b/, (w) => w.toLowerCase());
+  }
+  if (t === t.toUpperCase() && /[A-Z]{3,}/.test(t)) t = t.toLowerCase(); // whole reply in caps
+  t = t.replace(/\b([A-Za-z]+)\b/g, (w) => {
+    const rep = CONTRACTIONS[w.toLowerCase()];
+    if (!rep || (w.toLowerCase() === 'ill' || w.toLowerCase() === 'id')) return w === 'i' ? 'I' : w; // "ill"/"id" are real words
+    return rep;
+  });
+  t = t.replace(/\bi\b/g, 'I');
+  t = t.charAt(0).toUpperCase() + t.slice(1);
+  if (!/[.!?)]$/.test(t)) t += /^(who|what|when|where|why|how|will|would|can|could|is|are|do|does|did|should|any)\b/i.test(t) ? '?' : '.';
+  return t;
+}
+
+/** Drop sentences that mostly repeat the post (small models parrot the author's own lines back). */
+export function dropEchoes(text: string, post: string): string {
+  if (!post) return text;
+  const postSentences = post.split(/(?<=[.!?\n])\s+/).map((x) => tokenize(x)).filter((x) => x.length >= 3);
+  const parts = text.split(/(?<=[.!?])\s+/);
+  const kept = parts.filter((p) => {
+    const w = tokenize(p);
+    if (w.length < 3) return true;
+    return !postSentences.some((ps) => jaccard(w, ps) >= 0.6);
+  });
   return kept.join(' ').trim();
 }

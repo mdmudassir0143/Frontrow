@@ -75,3 +75,14 @@ describe.runIf(import.meta.env.OLLAMA_IT ?? (globalThis as any).process?.env?.OL
     expect(v?.[0].length).toBeGreaterThan(100);
   }, 60_000);
 });
+
+describe.runIf(import.meta.env.OLLAMA_IT ?? (globalThis as any).process?.env?.OLLAMA_IT)('tone (live)', () => {
+  it('plays along with sarcasm', async () => {
+    const me = { ...s, niche: 'creator payouts, k512, Zephyr, community building', name: 'Sam', commentModel: 'llama3.2:latest' };
+    const post = { platform: 'x' as const, author: 'Dana', authorHeadline: '', text: "Just put “Turbo” in your app's name and watch the downloads explode." };
+    for (let i = 0; i < 3; i++) {
+      const { data } = await completeJSON(me, { ...commentPrompt({ settings: me, post, mode: 'quick' }), purpose: 'fast' });
+      for (const d of data.drafts || []) console.log(`  [${d.angle}] ${humanizeComment(String(d.text ?? ''))}`);
+    }
+  }, 120_000);
+});

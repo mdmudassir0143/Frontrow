@@ -242,3 +242,123 @@ describe('dropInventions', () => {
     expect(dropInventions('Same here, my timeline is all Zephyr lately.')).toBe('Same here, my timeline is all Zephyr lately.');
   });
 });
+
+describe('draft feedback', () => {
+  beforeEach(async () => { await forgetEverything({ keepSettings: false }); });
+  it('learns from 👍/👎 and rewrite habits, and feeds it to the prompt', async () => {
+    const { feedbackBlock, commentPrompt } = await import('@/lib/prompts');
+    const s = { ...DEFAULT_SETTINGS };
+    await recordEvent({ type: 'thumbs_up', angle: 'Supportive', text: 'Mine too, the ecosystem feels busy lately.' }, s);
+    await recordEvent({ type: 'thumbs_down', angle: 'Question', text: 'What metrics do you use across cohorts?' }, s);
+    for (let i = 0; i < 3; i++) await recordEvent({ type: 'rewrite', angle: 'Shorter' }, s);
+    await recordEvent({ type: 'rewrite', angle: 'Polish' }, s); // polishing your own words says nothing about drafts
+    const f = await kvGet<any>('draftFeedback', null);
+    expect(f.liked).toHaveLength(1);
+    expect(f.disliked).toHaveLength(1);
+    expect(f.rewrites).toEqual({ Shorter: 3 });
+    const block = feedbackBlock(f);
+    expect(block).toContain('shorter');
+    expect(block).toContain('Mine too, the ecosystem feels busy lately.');
+    // 👍 after 👎 on the same text moves it
+    await recordEvent({ type: 'thumbs_up', angle: 'Question', text: 'What metrics do you use across cohorts?' }, s);
+    const f2 = await kvGet<any>('draftFeedback', null);
+    expect(f2.disliked).toHaveLength(0);
+    expect(f2.liked).toHaveLength(2);
+    const { system } = commentPrompt({ settings: s, post: { platform: 'x', author: 'A', authorHeadline: '', text: 'gm' }, feedback: f2 });
+    expect(system).toContain('WHAT THEY TOLD US ABOUT PAST DRAFTS');
+  });
+});
+
+describe('dropUnknownCodes', () => {
+  it('drops garbled code names but keeps known ones and plain numbers', async () => {
+    const { dropUnknownCodes } = await import('@/lib/text');
+    const src = 'creator payouts, k512, Zephyr';
+    expect(dropUnknownCodes('Zephyr is busy. Likely due to the K5112 protocol.', src)).toBe('Zephyr is busy.');
+    expect(dropUnknownCodes('k512 makes this easy. Took 2h and 3x less code.', src)).toBe('k512 makes this easy. Took 2h and 3x less code.');
+  });
+});
+
+describe('author-voice guard', () => {
+  it('drops "we are building" claims', async () => {
+    const { dropInventions } = await import('@/lib/text');
+    expect(dropInventions("We're building Coinhouse on Zephyr. Smart use of stablecoins.")).toBe('Smart use of stablecoins.');
+    expect(dropInventions('Our startup tried this too. Nice idea.')).toBe('Nice idea.');
+    expect(dropInventions('Are you building this on Zephyr?')).toBe('Are you building this on Zephyr?');
+  });
+});
+
+describe('lightFix', () => {
+  it('fixes the basics and nothing else', async () => {
+    const { lightFix } = await import('@/lib/text');
+    expect(lightFix('i dont agree small teams cant afford this')).toBe("I don't agree small teams can't afford this.");
+    expect(lightFix('how u handle refunds')).toBe('How you handle refunds?');
+    expect(lightFix('nice congrats')).toBe('Nice congrats.');
+    expect(lightFix('IT WAs nice meeting you there')).toBe('It was nice meeting you there.');
+    expect(lightFix('Love the AI and NFT stuff')).toBe('Love the AI and NFT stuff.');
+    expect(lightFix('Will it be live online?')).toBe('Will it be live online?');
+  });
+});
+
+describe('polish helpers', () => {
+  it('reads the intent of a rough reply', async () => {
+    const { replyIntent } = await import('@/lib/prompts');
+    expect(replyIntent('will it be live online')).toBe('question');
+    expect(replyIntent('nice congrats')).toBe('congrats');
+    expect(replyIntent('i dont agree small teams cant afford building this')).toBe('disagree');
+    expect(replyIntent('how u handle refunds with k512')).toBe('question');
+    expect(replyIntent('thanks for sharing the slides')).toBe('thanks');
+  });
+  it('drops sentences that parrot the post', async () => {
+    const { dropEchoes } = await import('@/lib/text');
+    const post = 'I will be speaking at Summit in Porto next week. Come say hi if you are around!';
+    expect(dropEchoes('Congrats on the Summit talk! Come say hi if you are around!', post)).toBe('Congrats on the Summit talk!');
+  });
+});
+
+
+describe('fact-check helpers', () => {
+  it('spots claims and builds a search query', async () => {
+    const { looksFactual, claimQuery, bestSentences } = await import('@/lib/factcheck');
+    expect(looksFactual('zephyr is working on pq since 2022')).toBe(true);
+    expect(looksFactual('will it be live online')).toBe(false);
+    expect(looksFactual('nice congrats')).toBe(false);
+    expect(looksFactual('IT WAs nice meeting you there')).toBe(false);
+    expect(looksFactual('I was at buildcon in pune last week')).toBe(false);
+    expect(looksFactual('zephyr launched its mainnet in 2010')).toBe(true);
+    expect(looksFactual('nimbus has the best community')).toBe(false);
+    expect(claimQuery('zephyr is working on pq since 2022')).toBe('zephyr post-quantum');
+    const text = 'Zephyr was founded in 2017. Since 2022, it has produced state proofs signed with the Falcon post-quantum signature scheme. a football league named Zephyr a partner.';
+    expect(bestSentences(text, 'zephyr is working on pq since 2022', 1)[0]).toContain('Falcon post-quantum');
+  });
+});
+
+describe('we-voice guard', () => {
+  it("drops \"we've been working on\" claims", async () => {
+    const { dropInventions } = await import('@/lib/text');
+    expect(dropInventions("We've been working on post-quantum since 2022. Zephyr uses Falcon.")).toBe('Zephyr uses Falcon.');
+  });
+});
+
+describe('judgeClaim (verdict decided in code)', () => {
+  const src = [
+    { title: 'Wikipedia: Zephyr', url: 'u1', snippet: 'Since 2022, it has produced state proofs signed with the Falcon post-quantum signature scheme.' },
+    { title: 'Wikipedia: Zephyr', url: 'u1', snippet: "Zephyr's main network launched in June 2019." },
+    { title: 'Wikipedia: Zephyr', url: 'u1', snippet: 'In May 2022, a football league named Zephyr its official blockchain platform.' },
+  ];
+  it('confirms a matching claim and quotes the source', async () => {
+    const { judgeClaim } = await import('@/lib/factcheck');
+    const r = judgeClaim('zephyr is working on pq since 2022', src);
+    expect(r.verdict).toBe('supported');
+    expect(r.note).toBe('Since 2022, Zephyr has produced state proofs signed with the Falcon post-quantum signature scheme.');
+  });
+  it('flags a wrong year with the sourced fact', async () => {
+    const { judgeClaim } = await import('@/lib/factcheck');
+    const r = judgeClaim('zephyr launched its mainnet in 2010', src);
+    expect(r.verdict).toBe('unsupported');
+    expect(r.note).toContain('June 2019');
+  });
+  it('says unknown when nothing covers it', async () => {
+    const { judgeClaim } = await import('@/lib/factcheck');
+    expect(judgeClaim('solana was founded in 2017 by anatoly', src).verdict).toBe('unknown');
+  });
+});
