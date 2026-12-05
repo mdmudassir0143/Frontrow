@@ -21,6 +21,8 @@ export interface Adapter {
   badgeBefore?(el: HTMLElement): Element | null;
   /** Other people's comments currently visible on a post, most-liked first. */
   comments(el: HTMLElement): PostComment[];
+  /** Your own handle, if the site shows it (used only to recognise your own posts). */
+  ownHandle?(): string | null;
   /** On a single-post page, the post being viewed. */
   focusedPost(): HTMLElement | null;
   classifyClick(target: Element): ClickSignal | null;

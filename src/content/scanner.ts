@@ -4,8 +4,8 @@ import type { Adapter } from './adapter';
 import { send } from '@/lib/messages';
 import type { ScoreResult } from '@/lib/engine';
 import type { ScrapedPost, Settings } from '@/lib/types';
-import { getState, setState } from './store';
-import { pageIsDark } from './theme';
+import { getState, setState, subscribe, type ContentState, type PanelPost } from './store';
+import { frontrowIsDark } from './theme';
 
 const ATTR = 'data-frontrow';
 const DWELL_MIN = 3;     // seconds before a pause counts as interest
@@ -56,9 +56,21 @@ export function startScanner(adapter: Adapter, settings: Settings) {
     id: p.id, platform: p.platform, author: p.author, text: p.text, url: p.url, score: r.score, reasons: r.reasons, scraped: p,
   });
 
-  /** Open the drafts panel for a post. `auto` = triggered by what you did, not the badge. */
+  /** Open the drafts panel now. */
+  function showPanel(p: PanelPost) {
+    setState({ panelOpen: true, post: p });
+    send({ type: 'post:focus', postId: p.id, platform: p.platform }).catch(() => {});
+  }
+
+  /**
+   * You engaged with a post (expanded it, clicked Comment, typed a reply).
+   * Quiet mode writes replies in the background and marks the post "replies ready";
+   * panel mode opens the drafts panel; off does nothing.
+   */
   async function openFor(el: HTMLElement | null, auto = true) {
-    if (!el || (auto && !settings.autoSuggest)) return;
+    if (!el) return;
+    const mode = settings.suggestMode ?? (settings.autoSuggest === false ? 'off' : 'quiet');
+    if (auto && mode === 'off') return;
     const post = adapter.extract(el);
     if (!post) return;
     post.comments = adapter.comments(el);
@@ -76,25 +88,60 @@ export function startScanner(adapter: Adapter, settings: Settings) {
       r = res[post.id] ?? r;
     } catch { return; }
     if (!r || r.mine) return;
-    setState({ panelOpen: true, post: toPanel(post, r) });
-    send({ type: 'post:focus', postId: post.id, platform: post.platform }).catch(() => {});
+    const p = toPanel(post, r);
+    setState({ prepared: { ...getState().prepared, [p.id]: p } });
+    if (!auto || mode === 'panel') return showPanel(p);
+    // Quiet: nothing is written until you ask (the bar by the comment box, or the badge).
   }
 
+  // Open the panel for whatever the bar by the comment box asks for.
+  const openPrepared = (postId: string, ownText: string | null = null) => {
+    const p = getState().prepared[postId] ?? (() => {
+      const t = tracked.get(postId);
+      return t?.result ? toPanel({ ...t.post, comments: adapter.comments(t.el) }, t.result) : undefined;
+    })();
+    if (!p) return;
+    setState({ ownText });
+    showPanel(p);
+  };
+  window.addEventListener('frontrow:open', (e) => {
+    const d = (e as CustomEvent<{ postId: string; ownText?: string }>).detail;
+    openPrepared(d.postId, d.ownText ?? null);
+  });
+
+  // ----- the comment box you're typing in -----
   document.addEventListener('focusin', (e) => {
     const t = e.target as HTMLElement | null;
     if (!t || !(t.isContentEditable || t.tagName === 'TEXTAREA')) return;
     if (t.closest('[data-frontrow-badge], frontrow-ui')) return;
     const postEl = adapter.postOf(t);
+    if (!postEl) return;
+    const post = adapter.extract(postEl);
+    if (post) setState({ editor: { postId: post.id, el: t } });
     // The comment list loads alongside the box; wait for it so drafts can read what others said.
-    if (postEl) setTimeout(() => openFor(postEl), 1200);
+    setTimeout(() => openFor(postEl), 1200);
+  }, true);
+  document.addEventListener('focusout', () => {
+    setTimeout(() => {
+      const ed = getState().editor;
+      if (!ed) return;
+      const a = document.activeElement;
+      // Keep the bar while focus is in the box or on Frontrow's own UI (e.g. you clicked the bar).
+      if (a === ed.el || ed.el.contains(a) || a?.tagName.toLowerCase() === 'frontrow-ui') return;
+      if (!ed.el.isConnected || !(ed.el.innerText || '').trim()) setState({ editor: null });
+    }, 250);
   }, true);
 
   // ----- scanning -----
   let pending = false;
   function schedule() {
-    if (pending) return;
+    if (pending || document.hidden) return; // a hidden tab does no work; it catches up when shown
     pending = true;
-    setTimeout(() => { pending = false; scan(); }, 600);
+    // After the page settles, and when the browser is idle, so scrolling never waits for us.
+    setTimeout(() => {
+      const run = () => { pending = false; scan(); };
+      'requestIdleCallback' in window ? requestIdleCallback(run, { timeout: 1500 }) : run();
+    }, 800);
   }
 
   async function scan() {
@@ -172,15 +219,19 @@ export function startScanner(adapter: Adapter, settings: Settings) {
         .dot{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.9}
         .dark.cool{background:rgba(236,237,239,.1);color:#A8ABB2}.dark.cool:hover{background:rgba(236,237,239,.16);color:#ECEDEF}
         .dark.hot{background:#FF7A45;color:#1A0B04}
+        .ready{box-shadow:0 0 0 2px #D9480F}
+        .writing .dot{animation:p 1s ease-in-out infinite}
+        @keyframes p{50%{opacity:.25}}
+        @media (prefers-reduced-motion: reduce){.writing .dot{animation:none}}
       </style>
-      <button class="${hot ? 'hot' : 'cool'}${pageIsDark() ? ' dark' : ''}" title="${r.reasons.join(' · ') || 'Draft a comment'}">
-        <span class="dot"></span><span class="n">${r.score}</span><span>${hot ? 'Worth a comment' : 'Suggest'}</span>
+      <button class="${hot ? 'hot' : 'cool'}${frontrowIsDark(getState().theme) ? ' dark' : ''}" title="${r.reasons.join(' · ') || 'Draft a comment'}">
+        <span class="dot"></span><span class="n">${r.score}</span><span class="l">${hot ? 'Worth a comment' : 'Suggest'}</span>
       </button>`;
     root.querySelector('button')!.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      setState({ panelOpen: true, post: toPanel({ ...t.post, comments: adapter.comments(t.el) }, r) });
-      send({ type: 'post:focus', postId: t.post.id, platform: t.post.platform }).catch(() => {});
+      const p = getState().prepared[t.post.id] ?? toPanel({ ...t.post, comments: adapter.comments(t.el) }, r);
+      showPanel(p);
     });
     const before = adapter.badgeBefore?.(t.el);
     if (before && before.parentElement === anchor) {
@@ -189,6 +240,33 @@ export function startScanner(adapter: Adapter, settings: Settings) {
       host.style.width = 'fit-content';
       anchor.insertBefore(host, before);
     } else anchor.appendChild(host);
+    updateBadge(t.post.id);
+  }
+
+  // Flip existing badges when you change light/dark.
+  let lastTheme = getState().theme;
+  subscribe(() => {
+    const th = getState().theme;
+    if (th === lastTheme) return;
+    lastTheme = th;
+    const dark = frontrowIsDark(th);
+    for (const t of tracked.values()) {
+      t.el.querySelector<HTMLElement>('[data-frontrow-badge]')?.shadowRoot?.querySelector('button')?.classList.toggle('dark', dark);
+    }
+  });
+
+  /** Reflect quiet-mode progress on the post's badge: "Writing replies…" then "2 replies ready". */
+  function updateBadge(postId: string) {
+    const t = tracked.get(postId);
+    const btn = t?.el.querySelector<HTMLElement>('[data-frontrow-badge]')?.shadowRoot?.querySelector('button');
+    if (!t?.result || !btn) return;
+    const st = getState().ready[postId];
+    const label = btn.querySelector('.l')!;
+    btn.classList.toggle('writing', st?.state === 'writing');
+    btn.classList.toggle('ready', st?.state === 'ready');
+    label.textContent = st?.state === 'writing' ? 'Writing replies…'
+      : st?.state === 'ready' ? `${st.count} ${st.count === 1 ? 'reply' : 'replies'} ready`
+      : t.result.hot ? 'Worth a comment' : 'Suggest';
   }
 
   // ----- the user's own clicks (likes, comments, reposts...) -----
@@ -229,10 +307,23 @@ export function startScanner(adapter: Adapter, settings: Settings) {
     if (own !== getState().ownPage) setState({ ownPage: own });
   }
 
-  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+  // Watch the feed itself rather than the whole page (menus, chat, ads and videos change constantly).
+  const mo = new MutationObserver(schedule);
+  let watched: Element | null = null;
+  const watch = () => {
+    const root = document.querySelector('main') ?? document.body;
+    if (root === watched) return;
+    mo.disconnect();
+    mo.observe(root, { childList: true, subtree: true });
+    watched = root;
+  };
+  watch();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(); });
   let lastPath = location.pathname;
   setInterval(() => {
+    if (document.hidden) return;
     if (location.pathname !== lastPath) { lastPath = location.pathname; checkOwnPage(); schedule(); }
+    if (!watched?.isConnected) watch(); // the site swapped its main area (page change)
   }, 1000);
   checkOwnPage();
   scan();

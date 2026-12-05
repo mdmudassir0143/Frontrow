@@ -4,8 +4,8 @@ import { createShadowRootUi } from 'wxt/utils/content-script-ui/shadow-root';
 import type { Adapter } from './adapter';
 import { startScanner } from './scanner';
 import { Panel } from './Panel';
-import { setState } from './store';
-import { pageIsDark } from './theme';
+import { getState, setState, subscribe } from './store';
+import { frontrowIsDark } from './theme';
 import { send } from '@/lib/messages';
 
 /** Fonts must be declared in the page document (shadow roots can't load @font-face). */
@@ -34,8 +34,13 @@ export async function mountFrontrow(ctx: ContentScriptContext, adapter: Adapter)
   document.querySelectorAll('[data-frontrow]').forEach((n) => n.removeAttribute('data-frontrow'));
   document.documentElement.setAttribute('data-frontrow-build', __FRONTROW_BUILD__);
   injectFonts();
-  setState({ paused: settings.paused, onboarded: settings.onboarded });
+  setState({ paused: settings.paused, onboarded: settings.onboarded, theme: settings.theme ?? 'auto' });
   send({ type: 'ai:warm' }).catch(() => {}); // load the model now, not on your first draft
+  // Learn your own handle from the site (only if Settings has none) so your posts aren't scored.
+  setTimeout(() => {
+    const h = adapter.ownHandle?.();
+    if (h && !settings.xHandle) send({ type: 'identity:detected', platform: adapter.platform, handle: h }).catch(() => {});
+  }, 4000);
   const scanner = startScanner(adapter, settings);
 
   const ui = await createShadowRootUi(ctx, {
@@ -54,15 +59,22 @@ export async function mountFrontrow(ctx: ContentScriptContext, adapter: Adapter)
     },
   });
   ui.mount();
-  const syncTheme = () => ui.shadowHost.setAttribute('data-theme', pageIsDark() ? 'dark' : 'light');
+  const syncTheme = () => ui.shadowHost.setAttribute('data-theme', frontrowIsDark(getState().theme) ? 'dark' : 'light');
   syncTheme();
-  setInterval(syncTheme, 3000);
+  // React to the site switching theme instead of checking every few seconds.
+  const themeWatch = new MutationObserver(syncTheme);
+  for (const el of [document.documentElement, document.body]) {
+    themeWatch.observe(el, { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'] });
+  }
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncTheme);
+  subscribe(syncTheme); // instant when you flip it in the panel
 
   // Keep paused/onboarded state in sync when settings change in the dashboard.
   setInterval(async () => {
+    if (document.hidden) return;
     try {
       const s = await send({ type: 'settings:get' });
-      setState({ paused: s.paused, onboarded: s.onboarded });
+      setState({ paused: s.paused, onboarded: s.onboarded, theme: s.theme ?? 'auto' });
       scanner.updateSettings(s);
     } catch { /* ignore */ }
   }, 15_000);

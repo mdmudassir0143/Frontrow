@@ -56,6 +56,10 @@ export const x: Adapter = {
       likes: countFrom(a.querySelector(SEL.like)),
     })).filter((c) => c.text.length >= 8).sort((a, b) => b.likes - a.likes).slice(0, 8);
   },
+  ownHandle() {
+    const txt = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]')?.textContent || '';
+    return txt.match(/@([A-Za-z0-9_]{1,15})/)?.[1] ?? null;
+  },
   focusedPost() {
     return /\/status\/\d+/.test(location.pathname) ? replyContext(document.body) : null;
   },
@@ -67,7 +71,9 @@ export const x: Adapter = {
     if (!m) return null;
     const text = txt(el.querySelector(SEL.text));
     if (text.length < 10) return null;
-    if ([...el.querySelectorAll('span')].some((s) => s.textContent === 'Ad' || s.textContent === 'Promoted')) return null;
+    // Ads: no timestamp, X's ad-tracking marker, or an "Ad"/"Promoted" label.
+    if (!el.querySelector('time') || el.closest('[data-testid="cellInnerDiv"]')?.querySelector('[data-testid="placementTracking"]')) return null;
+    if ([...el.querySelectorAll('span')].some((s) => /^(Ad|Promoted)$/.test(s.textContent?.trim() || ''))) return null;
     const nameBlock = el.querySelector(SEL.userName);
     const dt = el.querySelector('time')?.getAttribute('datetime');
     return {
