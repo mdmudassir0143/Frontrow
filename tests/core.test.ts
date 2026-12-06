@@ -426,3 +426,21 @@ describe('polish guards', () => {
     expect(dropNewClaims('I was there too, great vibe.', 'it was nice meeting you there')).toBe('I was there too, great vibe.'); // they spoke about themselves
   });
 });
+
+describe('weekly backup', () => {
+  beforeEach(async () => { await forgetEverything({ keepSettings: false }); });
+  it('writes a valid JSON file to Downloads/Frontrow backups without API keys', async () => {
+    const { backupNow } = await import('@/lib/backup');
+    await saveSettings({ name: 'Sam', geminiKey: 'SECRET-KEY-123' });
+    await addVoiceSamples([{ platform: 'linkedin', kind: 'post', text: 'A sample post long enough to keep as a voice sample.' }]);
+    let got: any;
+    const file = await backupNow(async (o) => { got = o; }, new Date('2026-12-06T10:00:00Z'));
+    expect(file).toBe('Frontrow backups/frontrow-2026-12-06.json');
+    expect(got.filename).toBe(file);
+    const json = JSON.parse(Buffer.from(got.url.split(',')[1], 'base64').toString('utf8'));
+    expect(json.app).toBe('frontrow');
+    expect(json.voice.length).toBe(1);
+    expect(JSON.stringify(json)).not.toContain('SECRET-KEY-123');
+    expect(await kvGet('lastBackup', 0)).toBe(new Date('2026-12-06T10:00:00Z').getTime());
+  });
+});

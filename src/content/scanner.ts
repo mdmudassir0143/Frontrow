@@ -360,13 +360,15 @@ export function startScanner(adapter: Adapter, settings: Settings) {
   // ----- layout health: you've scrolled a feed but no post could be read -> tell the popup -----
   let scrolls = 0, lastScroll = 0, reported: boolean | null = null;
   addEventListener('scroll', () => { const n = Date.now(); if (n - lastScroll > 400) { scrolls++; lastScroll = n; } }, { passive: true });
-  const onFeed = () => (adapter.platform === 'linkedin' ? /^\/feed\b/.test(location.pathname) : /^\/(home|search)\b|\/status\//.test(location.pathname));
+  // Only your main feeds always have posts (a search with no results would be a false alarm).
+  const onFeed = () => (adapter.platform === 'linkedin' ? /^\/feed\b/.test(location.pathname) : /^\/home\b/.test(location.pathname));
   setInterval(() => {
     if (document.hidden || !onFeed()) return;
     const ok = tracked.size > 0;
     if (!ok && scrolls < 4) return; // not enough scrolling yet to judge
     if (ok === reported) return;
     reported = ok;
+    document.documentElement.setAttribute('data-frontrow-health', ok ? 'ok' : 'cant-read-posts');
     send({ type: 'health:report', platform: adapter.platform, ok, path: location.pathname }).catch(() => {});
   }, 15_000);
   let lastPath = location.pathname;
