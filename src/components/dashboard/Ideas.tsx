@@ -136,7 +136,7 @@ function IdeaItem({ idea, i }: { idea: PostIdea; i: number }) {
               <Button
                 variant="ghost"
                 onClick={async () => {
-                  await addVoiceSamples([{ platform: idea.platform, kind: 'post', text }]);
+                  await addVoiceSamples([{ platform: idea.platform, kind: 'post', text, posted: true }]);
                   toast('Saved — Frontrow will learn from this post');
                 }}
               >

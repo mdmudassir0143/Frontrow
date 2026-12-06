@@ -65,7 +65,7 @@ export async function ingestPosts(scraped: ScrapedPost[]): Promise<Record<string
     row.reasons = reasons;
     rows.push(row);
     out[p.id] = { score: row.score, reasons, hot: !mine && score >= s.hotThreshold, mine, commented: !!row.commented };
-    if (mine && !s.paused) mineSamples.push({ platform: p.platform, kind: 'post', text: p.text, source: p.url, t: p.postedAt ?? now });
+    if (mine && !s.paused) mineSamples.push({ platform: p.platform, kind: 'post', text: p.text, source: p.url, t: p.postedAt ?? now, posted: p.postedAt != null });
   });
   if (!s.paused) {
     await db.posts.bulkPut(rows);

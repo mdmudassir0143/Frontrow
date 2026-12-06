@@ -90,14 +90,20 @@ async function learnFromOwnComment(event: MemoryEvent) {
   }
 }
 
-export async function addVoiceSamples(samples: { platform: Platform; kind: 'post' | 'comment'; text: string; source?: string; t?: number }[]) {
+export async function addVoiceSamples(samples: { platform: Platform; kind: 'post' | 'comment'; text: string; source?: string; t?: number; posted?: boolean }[]) {
   const rows: VoiceSample[] = [];
   for (const s of samples) {
     const text = s.text.trim();
     if (text.length < 15) continue;
     const id = `${s.platform}:${hashText(text)}`;
-    if (rows.some((r) => r.id === id) || (await db.voice.get(id))) continue;
-    rows.push({ id, platform: s.platform, kind: s.kind, text, t: s.t ?? Date.now(), source: s.source || '', topics: extractTopics(text, 6) });
+    if (rows.some((r) => r.id === id)) continue;
+    const prev = await db.voice.get(id);
+    if (prev) {
+      // Already saved (e.g. from a profile import): now we know when it was actually posted.
+      if (s.posted && !prev.posted) await db.voice.update(id, { posted: true, t: s.t ?? prev.t });
+      continue;
+    }
+    rows.push({ id, platform: s.platform, kind: s.kind, text, t: s.t ?? Date.now(), source: s.source || '', topics: extractTopics(text, 6), ...(s.posted ? { posted: true } : {}) });
   }
   if (!rows.length) return 0;
   await db.voice.bulkPut(rows);

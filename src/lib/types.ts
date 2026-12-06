@@ -80,6 +80,9 @@ export interface VoiceSample {
   source: string;
   topics: string[];
   embedding?: number[];
+  /** True only when this is a post you published at time `t` (seen in the feed with its date, or "I posted this").
+   *  Imported or pasted samples are for your voice only and don't count towards weekly goals. */
+  posted?: boolean;
 }
 
 export interface EditPair {

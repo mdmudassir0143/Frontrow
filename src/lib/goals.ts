@@ -17,7 +17,7 @@ export interface GoalState {
 
 export function goalState(
   events: Pick<MemoryEvent, 't' | 'type' | 'platform'>[],
-  samples: Pick<VoiceSample, 't' | 'kind' | 'platform'>[],
+  samples: Pick<VoiceSample, 't' | 'kind' | 'platform' | 'posted'>[],
   goals: { commentGoal: number; postGoal: number },
   now = Date.now(),
   platform?: Platform,
@@ -34,7 +34,7 @@ export function goalState(
   return {
     commentsToday: perDay.get(today) ?? 0,
     commentGoal: goal,
-    postsThisWeek: samples.filter((v) => v.kind === 'post' && v.t >= weekStart(now) && mine(v.platform)).length,
+    postsThisWeek: samples.filter((v) => v.kind === 'post' && v.posted && v.t >= weekStart(now) && mine(v.platform)).length,
     postGoal: Math.max(1, goals.postGoal),
     streak,
     week: Array.from({ length: 7 }, (_, i) => { const d = today - (6 - i) * DAY; return { day: d, count: perDay.get(d) ?? 0, hit: hit(d) }; }),

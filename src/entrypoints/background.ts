@@ -142,7 +142,7 @@ async function maybeRemind() {
     const posts = await db.posts.where('platform').equals(platform).toArray();
     const bt = bestTime(posts, platform);
     if (bt.samples < MIN_SAMPLES || !bt.best.length) continue; // not enough data yet
-    const postedToday = (await db.voice.where('t').above(dayStart(Date.now())).toArray()).some((v) => v.kind === 'post' && v.platform === platform);
+    const postedToday = (await db.voice.where('t').above(dayStart(Date.now())).toArray()).some((v) => v.kind === 'post' && v.posted && v.platform === platform);
     const cell = reminderDue(bt.best, today, { lastSentDay: sent[platform], postedToday });
     if (!cell) continue;
     const { title, message } = reminderText(platform, cell, ideas.find((i) => i.platform === platform)?.hook);

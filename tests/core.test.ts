@@ -452,7 +452,12 @@ describe('goals and streak', () => {
     const day = (n: number, h = 12) => new Date(2026, 11, 10 - n, h).getTime();
     const ev = (n: number, k: number) => Array.from({ length: k }, () => ({ t: day(n), type: 'comment' as const, platform: 'linkedin' as const }));
     const events = [...ev(0, 2), ...ev(1, 5), ...ev(2, 6), ...ev(3, 5), ...ev(4, 1), ...ev(5, 7)];
-    const samples = [{ t: day(1), kind: 'post' as const, platform: 'linkedin' as const }, { t: day(5), kind: 'post' as const, platform: 'x' as const }];
+    const samples = [
+      { t: day(1), kind: 'post' as const, platform: 'linkedin' as const, posted: true },
+      { t: day(5), kind: 'post' as const, platform: 'x' as const, posted: true },
+      // Imported from your profile today: voice only, not a post you made this week.
+      ...Array.from({ length: 6 }, () => ({ t: day(0), kind: 'post' as const, platform: 'linkedin' as const })),
+    ];
     const g = goalState(events, samples, { commentGoal: 5, postGoal: 2 }, now);
     expect(g.commentsToday).toBe(2);
     expect(g.streak).toBe(3);          // yesterday, 2 and 3 days ago; today is still in progress; 4 days ago broke it

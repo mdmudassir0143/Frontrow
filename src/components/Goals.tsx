@@ -16,11 +16,11 @@ export function useGoals(settings: Settings, platform?: Platform): GoalState | u
   }, [settings.dailyCommentGoal, settings.weeklyPostGoal, platform]);
 }
 
-/** A progress ring: how many of today's comments you've posted. */
-function Ring({ value, goal, size = 44 }: { value: number; goal: number; size?: number }) {
+/** A progress ring: progress towards a goal. */
+function Ring({ value, goal, size = 44, label }: { value: number; goal: number; size?: number; label: string }) {
   const r = (size - 6) / 2, c = 2 * Math.PI * r, p = Math.min(1, value / goal);
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`${value} of ${goal} comments today`}>
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`${value} of ${goal} ${label}`}>
       <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--color-rule)" strokeWidth="5" />
       <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--color-ember)" strokeWidth="5" strokeLinecap="round"
         strokeDasharray={`${c * p} ${c}`} transform={`rotate(-90 ${size / 2} ${size / 2})`} style={{ transition: 'stroke-dasharray .5s ease' }} />
@@ -29,38 +29,57 @@ function Ring({ value, goal, size = 44 }: { value: number; goal: number; size?: 
   );
 }
 
-/** Compact strip for the popup. */
+function Line({ done, left, period }: { done: boolean; left: number; period: string }) {
+  return <>{done ? 'Goal done' : `${left} left ${period}`}</>;
+}
+
+/** Compact strip for the popup: one ring for today's comments, one for this week's posts. */
 export function GoalStrip({ settings }: { settings: Settings }) {
   const g = useGoals(settings);
   if (!g) return null;
-  const done = g.commentsToday >= g.commentGoal;
   return (
     <div className="flex items-center gap-3 rounded-[12px] border border-rule bg-surface px-3 py-2">
-      <Ring value={g.commentsToday} goal={g.commentGoal} size={36} />
-      <div className="min-w-0 flex-1 text-[12px] leading-tight">
-        <div className="font-medium">{done ? 'Daily goal done' : `${g.commentGoal - g.commentsToday} more comment${g.commentGoal - g.commentsToday === 1 ? '' : 's'} today`}</div>
-        <div className="text-ink-3">Posts this week: {g.postsThisWeek}/{g.postGoal}</div>
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <Ring value={g.commentsToday} goal={g.commentGoal} size={34} label="comments today" />
+        <div className="min-w-0 text-[11.5px] leading-tight">
+          <div className="font-medium">Comments</div>
+          <div className="text-ink-3"><Line done={g.commentsToday >= g.commentGoal} left={g.commentGoal - g.commentsToday} period="today" /></div>
+        </div>
       </div>
-      {g.streak > 0 && <span className="inline-flex items-center gap-1 text-[12px] font-medium text-ember" title={`${g.streak} days in a row`}><Flame size={13} /> {g.streak}</span>}
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <Ring value={g.postsThisWeek} goal={g.postGoal} size={34} label="posts this week" />
+        <div className="min-w-0 text-[11.5px] leading-tight">
+          <div className="font-medium">Posts</div>
+          <div className="text-ink-3"><Line done={g.postsThisWeek >= g.postGoal} left={g.postGoal - g.postsThisWeek} period="this week" /></div>
+        </div>
+      </div>
+      {g.streak > 0 && <span className="inline-flex items-center gap-1 text-[12px] font-medium text-ember" title={`Comment goal hit ${g.streak} days in a row`}><Flame size={13} /> {g.streak}</span>}
     </div>
   );
 }
 
-/** Card for the dashboard: today, the last 7 days, posts this week, streak. */
-export function GoalCard({ settings, platform }: { settings: Settings; platform?: Platform }) {
+/** Card for the dashboard: today's comments, this week's posts, the last 7 days, streak. */
+export function GoalCard({ settings }: { settings: Settings; platform?: Platform }) {
   const g = useGoals(settings);
   if (!g) return null;
   const days = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
   return (
-    <div className="grid gap-4 rounded-2xl border border-rule bg-surface p-5 sm:grid-cols-[auto_1fr_auto] sm:items-center">
-      <div className="flex items-center gap-4">
-        <Ring value={g.commentsToday} goal={g.commentGoal} size={60} />
+    <div className="grid gap-5 rounded-2xl border border-rule bg-surface p-5 md:grid-cols-[auto_auto_1fr_auto] md:items-center md:gap-8">
+      <div className="flex items-center gap-3">
+        <Ring value={g.commentsToday} goal={g.commentGoal} size={56} label="comments today" />
         <div>
-          <div className="text-[14px] font-medium">{g.commentsToday >= g.commentGoal ? 'Daily goal done' : `${g.commentsToday} of ${g.commentGoal} comments today`}</div>
-          <div className="mt-0.5 text-[12.5px] text-ink-3">Posts this week: {g.postsThisWeek} of {g.postGoal}{platform ? ' (all networks)' : ''}</div>
+          <div className="text-[14px] font-medium">{g.commentsToday} of {g.commentGoal} comments</div>
+          <div className="mt-0.5 text-[12.5px] text-ink-3">today</div>
         </div>
       </div>
-      <div className="flex items-end gap-1.5 sm:justify-center" aria-label="Last 7 days">
+      <div className="flex items-center gap-3">
+        <Ring value={g.postsThisWeek} goal={g.postGoal} size={56} label="posts this week" />
+        <div>
+          <div className="text-[14px] font-medium">{g.postsThisWeek} of {g.postGoal} posts</div>
+          <div className="mt-0.5 text-[12.5px] text-ink-3">this week</div>
+        </div>
+      </div>
+      <div className="flex items-end gap-1.5 md:justify-center" aria-label="Comments, last 7 days">
         {g.week.map((d, i) => (
           <div key={d.day} className="grid justify-items-center gap-1" title={`${new Date(d.day).toLocaleDateString(undefined, { weekday: 'short' })}: ${d.count} comments`}>
             <div className={cx('size-6 rounded-md', d.hit ? 'bg-ember' : d.count ? 'bg-ember/30' : 'bg-sunk', i === 6 && 'ring-2 ring-ink/20')} />
@@ -68,7 +87,7 @@ export function GoalCard({ settings, platform }: { settings: Settings; platform?
           </div>
         ))}
       </div>
-      <div className="text-right">
+      <div className="md:text-right">
         <div className={cx('inline-flex items-center gap-1.5 font-display text-[22px] leading-none', g.streak ? 'text-ember' : 'text-ink-3')}><Flame size={18} /> {g.streak}</div>
         <div className="mt-1 text-[12px] text-ink-3">day streak</div>
       </div>
