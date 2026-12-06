@@ -111,6 +111,8 @@ export interface SuggestionRow {
   v?: number;
   /** All angles written (quick pair + "more"). */
   complete?: boolean;
+  /** Joke / sarcasm / serious, as decided when drafting. */
+  tone?: 'joke' | 'sarcasm' | 'serious';
 }
 
 export interface TrendItem {

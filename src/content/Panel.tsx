@@ -12,7 +12,7 @@ import { frontrowIsDark } from './theme';
 type Load =
   | { s: 'idle' }
   | { s: 'loading'; partial: Draft[] }
-  | { s: 'ready'; drafts: Draft[]; model: string; usedComments: number; complete: boolean }
+  | { s: 'ready'; drafts: Draft[]; model: string; usedComments: number; complete: boolean; tone?: 'joke' | 'sarcasm' | 'serious' }
   | { s: 'error'; message: string; help?: string };
 
 /** Ask the page script to put a draft into the post's comment box. */
@@ -49,7 +49,7 @@ export function Panel({ learnFromPage }: { learnFromPage: () => Promise<{ added:
       const r = await stream({ kind: 'comment', postId: st.post.id, regenerate, post: st.post.scraped }, (partial) => {
         if (id === reqId.current) setLoad({ s: 'loading', partial });
       }, signal);
-      if (id === reqId.current) setLoad({ s: 'ready', drafts: r.drafts, model: r.model, usedComments: r.usedComments ?? 0, complete: !!r.complete });
+      if (id === reqId.current) setLoad({ s: 'ready', drafts: r.drafts, model: r.model, usedComments: r.usedComments ?? 0, complete: !!r.complete, tone: r.tone });
     } catch (e: any) {
       if (id === reqId.current && !cancelled(e)) setLoad({ s: 'error', message: e.message, help: e.help });
     }
@@ -66,7 +66,7 @@ export function Panel({ learnFromPage }: { learnFromPage: () => Promise<{ added:
       const r = await stream({ kind: 'comment', postId: st.post.id, mode: 'more', post: st.post.scraped }, (partial) => {
         if (id === reqId.current) setLoad((l) => (l.s === 'ready' ? { ...l, drafts: partial } : l));
       }, signal);
-      if (id === reqId.current) setLoad({ s: 'ready', drafts: r.drafts, model: r.model, usedComments: r.usedComments ?? 0, complete: true });
+      if (id === reqId.current) setLoad({ s: 'ready', drafts: r.drafts, model: r.model, usedComments: r.usedComments ?? 0, complete: true, tone: r.tone });
     } catch (e: any) {
       if (id === reqId.current && !cancelled(e)) setLoad({ s: 'error', message: e.message, help: e.help });
     }
@@ -214,7 +214,7 @@ export function Panel({ learnFromPage }: { learnFromPage: () => Promise<{ added:
               {load.s === 'ready' && !load.complete && (
                 <button className="fr-more" onClick={more} disabled={moreBusy}>
                   <Sparkles size={13} />
-                  {moreBusy ? 'Writing more…' : `More: ${commentAngles(st.post.platform, st.post.text, 'more').map((x) => x.toLowerCase().replace(' with your take', '')).join(', ')}`}
+                  {moreBusy ? 'Writing more…' : `More: ${commentAngles(st.post.platform, st.post.text, 'more', load.tone).map((x) => x.toLowerCase().replace(' with your take', '')).join(', ')}`}
                 </button>
               )}
               {load.s === 'ready' && st.ownText == null && (

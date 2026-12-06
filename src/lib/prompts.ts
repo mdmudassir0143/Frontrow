@@ -2,6 +2,7 @@
 
 import { truncate } from './text';
 import type { DraftFeedback, Settings, StoredPost, TrendItem, VoiceSample, EditPair } from './types';
+import type { Tone, ToneRead } from './tone';
 
 type Voice = { profile?: string; rules?: string[] };
 type Example = Pick<VoiceSample, 'kind' | 'platform' | 'text'>;
@@ -48,6 +49,22 @@ export function postKind(text: string): { kind: 'question' | 'casual' | 'announc
   return { kind, short, emoji };
 }
 
+/** Instructions for a joke or sarcastic post, with an example on a different topic. */
+function toneGuide(t: ToneRead) {
+  const about = t.target ? ` It is about: ${t.target}.` : '';
+  return t.tone === 'sarcasm'
+    ? `THIS POST IS SARCASTIC: it says the opposite of what it means and mocks something.${about}
+Do NOT take it literally. Never praise, agree with or explain the literal words. Reply in the same dry, playful spirit.
+Example (different topic). Post: "Just add AI to your pitch deck and watch the valuation triple."
+Good: "Step 2: rename the company to something.ai" | Good: "Investors hate this one simple trick"
+Bad: "AI really does add a lot of value to startups!" (took it literally)`
+    : `THIS POST IS A JOKE.${about} Get the punchline and play along like a friend would.
+Do NOT take it literally, do NOT congratulate, do NOT turn it into advice.
+Example (different topic). Post: "Me: I'm great at Excel. Interviewer: So you know VLOOKUP? Me: ..."
+Good: "The silence after VLOOKUP says it all" | Good: "Pivot tables have entered the chat"
+Bad: "Excel skills are really valuable in many jobs." (missed the joke)`;
+}
+
 const KIND_GUIDE: Record<ReturnType<typeof postKind>['kind'], string> = {
   question: 'The post asks the audience something. The best replies simply ANSWER it, warmly and honestly, like a friend would, then add one small detail.',
   casual: 'This is a casual, conversational post. Reply like a real person scrolling: relaxed, friendly, short. Agreeing and adding a tiny observation is perfect. Do not lecture.',
@@ -60,7 +77,13 @@ const KIND_GUIDE: Record<ReturnType<typeof postKind>['kind'], string> = {
 export type CommentMode = 'quick' | 'more' | 'all';
 
 /** Which reply angles to write. Quick = the one most people would post, plus the best second. */
-export function commentAngles(platform: 'linkedin' | 'x', text: string, mode: CommentMode): string[] {
+export function commentAngles(platform: 'linkedin' | 'x', text: string, mode: CommentMode, tone?: Tone): string[] {
+  if (tone === 'joke' || tone === 'sarcasm') {
+    // Playful posts get playful replies: no literal "Supportive" praise.
+    const quick = ['Play along', tone === 'joke' ? 'Witty' : 'Dry one-liner'];
+    const all = [...quick, 'Relatable', 'Short', platform === 'x' ? 'Quote post' : 'Repost with your take'];
+    return mode === 'quick' ? quick : mode === 'more' ? all.filter((a) => !quick.includes(a)) : all;
+  }
   const k = postKind(text);
   const second = k.kind === 'question' ? 'Answer' : 'Short';
   const all = ['Supportive', k.kind === 'question' ? 'Answer' : 'Add', 'Question', 'Short', platform === 'x' ? 'Quote post' : 'Repost with your take'];
@@ -71,6 +94,10 @@ export function commentAngles(platform: 'linkedin' | 'x', text: string, mode: Co
 }
 
 const ANGLE_GUIDE: Record<string, string> = {
+  'Play along': 'go along with the joke as if you were in on it, riff on the punchline. Short, friendly, funny.',
+  Witty: 'a clever one-liner that adds a twist to the joke. No explaining the joke.',
+  'Dry one-liner': 'a deadpan one-liner in the same sarcastic spirit, gently poking at what the post mocks.',
+  Relatable: 'a short "this is so true" reaction with a tiny relatable detail, still in the joke\'s spirit.',
   Supportive: 'warm, positive agreement or encouragement that names one specific thing from the post. The reply most people would post.',
   Answer: 'answers the question the post asks, honestly and casually. Only use what is known about the person; if unsure, a general "same here" plus a feeling is fine.',
   Add: 'agrees and adds one small, concrete point the post did not say.',
@@ -84,8 +111,10 @@ const ANGLE_GUIDE: Record<string, string> = {
  * Comment prompt. The system message holds everything that is the same for every post (rules,
  * the person, the tone example) so Ollama can reuse it from cache; the post comes last.
  */
-export function commentPrompt({ settings, voice, examples, post, humanExamples, mode = 'quick', already = [], feedback, whatWorks }: {
+export function commentPrompt({ settings, voice, examples, post, humanExamples, mode = 'quick', already = [], feedback, whatWorks, tone }: {
   settings: Settings; voice?: Voice; examples?: Example[]; feedback?: DraftFeedback;
+  /** Joke / sarcasm / serious, decided before drafting (see lib/tone.ts). */
+  tone?: ToneRead;
   /** From "Did it work?": which reply styles get them likes and author replies. */
   whatWorks?: string;
   post: Pick<StoredPost, 'platform' | 'author' | 'authorHeadline' | 'text' | 'comments'>;
@@ -97,7 +126,8 @@ export function commentPrompt({ settings, voice, examples, post, humanExamples, 
 }) {
   const k = postKind(post.text);
   const x = post.platform === 'x';
-  const angles = commentAngles(post.platform, post.text, mode);
+  const angles = commentAngles(post.platform, post.text, mode, tone?.tone);
+  const playful = tone?.tone === 'joke' || tone?.tone === 'sarcasm';
 
   // ---- static: identical for every post, so it is cached between requests ----
   const system = `You write replies to social media posts for ONE specific person, in their voice. Replies read like a real human typed them on their phone: warm, natural, specific to the post.
@@ -137,7 +167,7 @@ THE POST (${x ? 'X' : 'LinkedIn'}) by ${post.author || 'someone'}${post.authorHe
 ${truncate(post.text, 1200)}
 """
 ${existing.length ? `\nOTHER PEOPLE'S COMMENTS (don't repeat them)\n${existing.map((c) => `- ${truncate(c.text, 160)}`).join('\n')}\n` : ''}
-${KIND_GUIDE[k.kind]}${!k.emoji ? ' No emoji.' : ''}
+${playful ? toneGuide(tone!) : KIND_GUIDE[k.kind]}${!k.emoji && !playful ? ' No emoji.' : ''}
 ${already.length ? `\nAlready suggested (write different ones):\n${already.map((d) => `- ${d.text}`).join('\n')}\n` : ''}
 Write ${angles.length} replies to THE POST:
 ${angles.map((a, i) => `${i + 1}. "${a}": ${ANGLE_GUIDE[a]}`).join('\n')}
@@ -250,13 +280,15 @@ const REWRITE_GUIDE: Record<RewriteAction, string> = {
 };
 
 /** Rewrite one reply (a draft, or the person's own text for Polish). */
-export function rewritePrompt({ settings, voice, text, action, post, sources, verdict }: {
+export function rewritePrompt({ settings, voice, text, action, post, sources, verdict, tone }: {
   settings: Settings; voice?: Voice; text: string; action: RewriteAction;
   post?: Pick<StoredPost, 'platform' | 'author' | 'text'>;
   /** Evidence for a factual claim in the reply (Polish only); the best one first. */
   sources?: { title: string; snippet: string }[];
   /** Decided in code by judgeClaim. */
   verdict?: 'supported' | 'partly' | 'unsupported' | 'unknown';
+  /** The post's tone, so a playful post gets a playful polish. */
+  tone?: Tone;
 }) {
   const checking = action === 'Polish' && !!sources?.length && !!verdict;
   const system = `You edit social media replies for ONE specific person so they sound like that person typed them. The person is REPLYING to someone else's post; they are not its author, so never write as if they made, built or launched what the post describes. If the post is sarcastic or a joke, read it that way and never praise what it mocks. Plain, natural language. Never use: ${BANNED.join(', ')}. No hashtags, no em dashes. Never invent anything about the person.
@@ -277,10 +309,12 @@ Back their point with ONE concrete detail from that sentence (keep names and yea
 The reply is THEIR point, not the post's: keep their meaning, never merge it into the post's claim.
 Start directly with their point (no "That's a good idea", "Great point" or similar). Write about the subject in the third person ("Zephyr has..."), never "we", unless ABOUT THE PERSON says they work there. If the post is sarcastic or mocking, their reply is a counterpoint to it: do not agree with the post's literal words.
 
-` : ''}${action === 'Polish' ? POLISH_TASK(text, !!post) : REWRITE_GUIDE[action]}
+` : ''}${action === 'Polish' ? POLISH_TASK(text, !!post, tone) : REWRITE_GUIDE[action]}
 ${post?.platform === 'x' ? 'Keep it under 280 characters.' : ''}
 
-Return JSON: {"drafts":[{"angle":"${action === 'Polish' ? 'Improved' : action}","text":"..."}]}`;
+Return JSON: ${action === 'Polish'
+    ? '{"drafts":[{"angle":"Clear","text":"..."},{"angle":"Engaging","text":"..."}]}'
+    : `{"drafts":[{"angle":"${action}","text":"..."}]}`}`;
   return { system, prompt };
 }
 
@@ -303,10 +337,11 @@ const INTENT_TASK: Record<ReturnType<typeof replyIntent>, string> = {
 };
 
 /** Polish → "Improved": the best version of what they meant. (Light touch is done in code.) */
-const POLISH_TASK = (text: string, hasPost: boolean) => `THE REPLY above is the person's OWN rough reply. Rewrite it as the best version of what THEY mean.
+const POLISH_TASK = (text: string, hasPost: boolean, tone?: Tone) => `THE REPLY above is the person's OWN rough reply. Write 2 better versions of what THEY mean.
 ${INTENT_TASK[replyIntent(text)]}
-${hasPost ? 'Mention one concrete detail from the post if it fits naturally. Never repeat or quote sentences from the post.' : ''}
-Do not add new facts, numbers, experiences or invitations. Normal sentence case.`;
+1. "Clear": stay close to their own words. Fix grammar, make it smooth and natural. Same length or a little longer.
+2. "Engaging": same point, but more likely to get a response: ${hasPost ? 'tie it to one concrete detail from the post, or ' : ''}end with a short, easy question to the author.
+${tone === 'joke' || tone === 'sarcasm' ? 'The post is a joke/sarcastic, so keep both versions light and playful. Never take the post literally.\n' : ''}Both: keep their meaning and stance exactly. Do not add facts, numbers, experiences, plans or claims about the person that are not in their reply. Never repeat or quote sentences from the post. Normal sentence case.`;
 
 /** Turn 👍/👎 and rewrite habits into lines for the comment prompt. */
 export function feedbackBlock(f?: DraftFeedback, whatWorks = ''): string {

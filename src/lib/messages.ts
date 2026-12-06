@@ -11,7 +11,7 @@ export type Request =
   | { type: 'own:samples'; samples: { platform: Platform; kind: 'post' | 'comment'; text: string; source?: string }[] }
   | { type: 'suggest:comment'; postId: string; regenerate?: boolean; post?: ScrapedPost }
   | { type: 'post:focus'; postId: string; platform: Platform }
-  | { type: 'ideas:generate'; regenerate?: boolean }
+  | { type: 'ideas:generate'; regenerate?: boolean; auto?: boolean }
   | { type: 'post:custom'; req: CustomPostRequest }
   | { type: 'settings:get' }
   | { type: 'ai:status' }
@@ -22,13 +22,14 @@ export type Request =
   | { type: 'identity:detected'; platform: Platform; handle: string }
   | { type: 'health:report'; platform: Platform; ok: boolean; path: string }
   | { type: 'backup:now' }
-  | { type: 'outcome:seen'; postId: string; threads: CommentThread[] };
+  | { type: 'outcome:seen'; postId: string; threads: CommentThread[] }
+  | { type: 'memory:relearn' };
 
 export interface ResponseMap {
   'posts:seen': Record<string, ScoreResult>;
   'event': { ok?: boolean; paused?: boolean };
   'own:samples': { added: number };
-  'suggest:comment': { drafts: Draft[]; model: string; usedComments?: number; complete?: boolean };
+  'suggest:comment': { drafts: Draft[]; model: string; usedComments?: number; complete?: boolean; tone?: 'joke' | 'sarcasm' | 'serious' };
   'post:focus': { ok: true };
   'post:custom': CustomPostResult;
   'ideas:generate': { ideas: PostIdea[]; model: string };
@@ -42,6 +43,7 @@ export interface ResponseMap {
   'health:report': { ok: true };
   'backup:now': { file: string };
   'outcome:seen': { updated: number };
+  'memory:relearn': { voiceError?: string };
 }
 
 export type Reply<T extends Request['type']> = { ok: true; data: ResponseMap[T] } | { ok: false; error: string; help?: string; code?: string };
