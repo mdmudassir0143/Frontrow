@@ -184,3 +184,28 @@ export function dropEchoes(text: string, post: string): string {
   });
   return kept.join(' ').trim();
 }
+
+/** Rough word stem: "flexing"/"flexed"/"flex's" -> "flex". Good enough to compare meaning. */
+const stem = (w: string) => w.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(ing|ed|es|s)$/, '').slice(0, 6);
+// Filler that carries tone, not meaning: a rewrite doesn't need to keep these.
+const FILLER = new Set(['lol', 'lmao', 'haha', 'hahaha', 'yeah', 'yes', 'yep', 'nope', 'okay', 'pls', 'please', 'tbh', 'imo', 'btw', 'really', 'just', 'actually', 'literally', 'omg', 'wow', 'nice', 'hey']);
+
+/** How much of the original's meaning-carrying words a rewrite kept (0..1). */
+export function meaningKept(original: string, rewrite: string): number {
+  const o = [...new Set(tokenize(original).filter((w) => !FILLER.has(w.toLowerCase())).map(stem).filter((w) => w.length >= 3))];
+  if (!o.length) return 1;
+  const r = new Set(tokenize(rewrite).map(stem));
+  return o.filter((w) => r.has(w)).length / o.length;
+}
+
+const FIRST_PERSON = /\b(i|i'm|im|i've|ive|i'll|i'd|me|my|mine|we|we're|our)\b/i;
+const HARMLESS_I = /\bI (think|agree|love|like|wonder|guess|bet)\b|\bI'm (curious|wondering)\b|\bI'd love to\b/i;
+
+/** If your reply says nothing about yourself, drop rewrite sentences that invent things about you. */
+export function dropNewClaims(rewrite: string, original: string): string {
+  // "nice meeting you", "saw you there" also speak about yourself, just without "I".
+  if (FIRST_PERSON.test(original) || /\b(meet|met|meeting|see|saw|seeing|talk(ed|ing)? (to|with))\s+you\b/i.test(original)) return rewrite;
+  const parts = rewrite.split(/(?<=[.!?])\s+/);
+  const kept = parts.filter((p) => !FIRST_PERSON.test(p) || HARMLESS_I.test(p));
+  return kept.join(' ').trim();
+}

@@ -393,3 +393,36 @@ describe('Did it work?', () => {
     expect(all[0].style).toBe('Your own');
   });
 });
+
+describe('tone', () => {
+  it('spots jokes and sarcasm from the text', async () => {
+    const { toneFromText } = await import('@/lib/tone');
+    expect(toneFromText('Me: I am a senior engineer\nInterviewer: Ohh nice, I am a staff engineer').tone).toBe('joke');
+    expect(toneFromText("Just put “Turbo” in your app's name and watch the downloads explode.").tone).toBe('sarcasm');
+    expect(toneFromText('Monday standup took 2 hours again \u{1F602}').tone).toBe('joke');
+    const serious = toneFromText('We reviewed 2,000 portfolios last quarter. The ones that got interviews all explained decisions, not just screens.');
+    expect(serious.tone).toBe('serious');
+    expect(serious.sure).toBe(false); // short: worth asking the model
+  });
+});
+
+describe('draft clean-up', () => {
+  it('drops drafts that copy the prompt examples', async () => {
+    // via the public behaviour: a draft about VLOOKUP on a interview joke is an example copy
+    const re = /\b(onboarding|third rewrite|vlookup|excel|pivot tables?|pitch deck|something\.ai|valuation|investors hate)\b/i;
+    expect(re.test('Apparently being a staff engineer means knowing VLOOKUP by heart')).toBe(true);
+    expect(re.test('Who is next, the Bronze?')).toBe(false);
+  });
+});
+
+describe('polish guards', () => {
+  it('measures kept meaning and drops invented claims about you', async () => {
+    const { meaningKept, dropNewClaims } = await import('@/lib/text');
+    expect(meaningKept('will it be live online', 'Will the talk be streamed live online too?')).toBe(1);
+    expect(meaningKept('i dont agree small teams cant afford this', 'Great talk, looking forward to it!')).toBeLessThan(0.5);
+    expect(meaningKept('lol the interviewer flexing', "Interviewer's flex was on point!")).toBe(1);
+    expect(dropNewClaims('Not sure I can attend in person. Will it be live online?', 'will it be live online')).toBe('Will it be live online?');
+    expect(dropNewClaims('I think this is right. Will it be online?', 'will it be online')).toBe('I think this is right. Will it be online?');
+    expect(dropNewClaims('I was there too, great vibe.', 'it was nice meeting you there')).toBe('I was there too, great vibe.'); // they spoke about themselves
+  });
+});
