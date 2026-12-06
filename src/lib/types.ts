@@ -41,7 +41,7 @@ export interface StoredPost extends ScrapedPost {
 export type EventType =
   | 'dwell' | 'skip' | 'expand' | 'like' | 'save' | 'repost' | 'comment'
   | 'copy' | 'open' | 'regenerate' | 'dismiss'
-  | 'thumbs_up' | 'thumbs_down' | 'rewrite';
+  | 'thumbs_up' | 'thumbs_down' | 'rewrite' | 'insert';
 
 export interface MemoryEvent {
   id?: number;
@@ -174,4 +174,6 @@ export interface Settings {
   theme: 'auto' | 'light' | 'dark';
   /** Polish checks factual claims in your own reply against Wikipedia and Hacker News. */
   factCheck: boolean;
+  /** Save a copy of your memory to Downloads/Frontrow backups once a week. */
+  weeklyBackup: boolean;
 }

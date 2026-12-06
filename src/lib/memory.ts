@@ -10,7 +10,7 @@ const HALF_LIFE_DAYS = 21;
 
 /** How strongly each signal says "I care about this". */
 export const SIGNAL_WEIGHTS: Partial<Record<MemoryEvent['type'], number>> = {
-  dwell: 1, skip: -0.3, expand: 2, like: 4, save: 4, repost: 5, comment: 6, copy: 5, open: 2, dismiss: -2,
+  dwell: 1, skip: -0.3, expand: 2, like: 4, save: 4, repost: 5, comment: 6, copy: 5, insert: 5, open: 2, dismiss: -2,
 };
 
 export function signalValue(ev: Pick<MemoryEvent, 'type' | 'seconds'>): number {
@@ -73,7 +73,7 @@ async function learnFromFeedback(e: MemoryEvent) {
 /** The user wrote a comment: save it as a voice sample, and learn from how they edited our draft. */
 async function learnFromOwnComment(event: MemoryEvent) {
   await addVoiceSamples([{ platform: event.platform ?? 'linkedin', kind: 'comment', text: event.text!, source: event.url || '' }]);
-  const copies = await db.events.where('t').above(Date.now() - 2 * 3_600_000).filter((e) => e.type === 'copy' && !!e.text).toArray();
+  const copies = await db.events.where('t').above(Date.now() - 2 * 3_600_000).filter((e) => (e.type === 'copy' || e.type === 'insert') && !!e.text).toArray();
   let best: MemoryEvent | null = null, bestSim = 0;
   for (const c of copies) {
     const sim = textSimilarity(c.text, event.text);

@@ -2,6 +2,7 @@ import type { Adapter, ClickSignal } from './adapter';
 import { parseCount, txt } from './adapter';
 import type { ScrapedPost } from '@/lib/types';
 import { xHandle } from '@/lib/identity';
+import { waitFor } from './insert';
 
 const SEL = {
   post: 'article[data-testid="tweet"]',
@@ -55,6 +56,16 @@ export const x: Adapter = {
       text: txt(a.querySelector(SEL.text)).slice(0, 600),
       likes: countFrom(a.querySelector(SEL.like)),
     })).filter((c) => c.text.length >= 8).sort((a, b) => b.likes - a.likes).slice(0, 8);
+  },
+  async openEditor(el) {
+    // On the post's own page the reply box is inline; elsewhere Reply opens a dialog.
+    const own = replyContext(document.body);
+    if (own === el) {
+      const inline = document.querySelector<HTMLElement>('[data-testid="tweetTextarea_0"][contenteditable="true"], [data-testid="tweetTextarea_0"] [contenteditable="true"]');
+      if (inline) return inline;
+    }
+    el.querySelector<HTMLElement>(SEL.reply)?.click();
+    return waitFor(() => document.querySelector<HTMLElement>('[role="dialog"] [data-testid="tweetTextarea_0"][contenteditable="true"], [role="dialog"] [data-testid="tweetTextarea_0"] [contenteditable="true"]'), 4000);
   },
   ownHandle() {
     const txt = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]')?.textContent || '';

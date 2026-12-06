@@ -6,6 +6,7 @@ import type { ScoreResult } from '@/lib/engine';
 import type { ScrapedPost, Settings } from '@/lib/types';
 import { getState, setState, subscribe, type ContentState, type PanelPost } from './store';
 import { frontrowIsDark } from './theme';
+import { insertIntoEditor } from './insert';
 
 const ATTR = 'data-frontrow';
 const DWELL_MIN = 3;     // seconds before a pause counts as interest
@@ -104,6 +105,28 @@ export function startScanner(adapter: Adapter, settings: Settings) {
     setState({ ownText });
     showPanel(p);
   };
+  // Insert a draft into the post's comment/reply box. You still review it and press Post.
+  window.addEventListener('frontrow:insert', async (e) => {
+    const d = (e as CustomEvent<{ postId: string; text: string; angle?: string; done: (ok: boolean, why?: string) => void }>).detail;
+    try {
+      const cur = getState().editor;
+      let editor = cur && cur.postId === d.postId && cur.el.isConnected ? cur.el : null;
+      if (!editor) {
+        const t = tracked.get(d.postId);
+        const el = t?.el.isConnected ? t.el : null;
+        if (!el) return d.done(false, 'Scroll back to the post first.');
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        editor = await adapter.openEditor(el);
+      }
+      if (!editor) return d.done(false, 'Couldn\u2019t open the comment box. Click Comment on the post, then try again.');
+      const ok = await insertIntoEditor(editor, d.text);
+      if (ok) event({ type: 'insert', postId: d.postId, text: d.text, angle: d.angle });
+      d.done(ok, ok ? undefined : 'Couldn\u2019t insert. Use Copy instead.');
+    } catch {
+      d.done(false, 'Couldn\u2019t insert. Use Copy instead.');
+    }
+  });
+
   window.addEventListener('frontrow:open', (e) => {
     const d = (e as CustomEvent<{ postId: string; ownText?: string }>).detail;
     openPrepared(d.postId, d.ownText ?? null);
@@ -319,6 +342,19 @@ export function startScanner(adapter: Adapter, settings: Settings) {
   };
   watch();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(); });
+
+  // ----- layout health: you've scrolled a feed but no post could be read -> tell the popup -----
+  let scrolls = 0, lastScroll = 0, reported: boolean | null = null;
+  addEventListener('scroll', () => { const n = Date.now(); if (n - lastScroll > 400) { scrolls++; lastScroll = n; } }, { passive: true });
+  const onFeed = () => (adapter.platform === 'linkedin' ? /^\/feed\b/.test(location.pathname) : /^\/(home|search)\b|\/status\//.test(location.pathname));
+  setInterval(() => {
+    if (document.hidden || !onFeed()) return;
+    const ok = tracked.size > 0;
+    if (!ok && scrolls < 4) return; // not enough scrolling yet to judge
+    if (ok === reported) return;
+    reported = ok;
+    send({ type: 'health:report', platform: adapter.platform, ok, path: location.pathname }).catch(() => {});
+  }, 15_000);
   let lastPath = location.pathname;
   setInterval(() => {
     if (document.hidden) return;

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { X, Copy, Check, RotateCcw, ExternalLink, Sparkles, ThumbsDown, ThumbsUp, BookOpenText, Pause, Undo2, Wand2, Minus, Maximize2, Sun, Moon } from 'lucide-react';
+import { X, Copy, Check, RotateCcw, ExternalLink, Sparkles, ThumbsDown, ThumbsUp, BookOpenText, Pause, Undo2, Wand2, Minus, Maximize2, Sun, Moon, CornerDownLeft } from 'lucide-react';
 import { send, stream } from '@/lib/messages';
 import { commentAngles, REWRITES, type RewriteAction } from '@/lib/prompts';
 import type { Draft, Platform, ScrapedPost } from '@/lib/types';
@@ -14,6 +14,14 @@ type Load =
   | { s: 'loading'; partial: Draft[] }
   | { s: 'ready'; drafts: Draft[]; model: string; usedComments: number; complete: boolean }
   | { s: 'error'; message: string; help?: string };
+
+/** Ask the page script to put a draft into the post's comment box. */
+function insertDraft(postId: string, text: string, angle?: string): Promise<{ ok: boolean; why?: string }> {
+  return new Promise((res) => window.dispatchEvent(new CustomEvent('frontrow:insert', {
+    detail: { postId, text, angle, done: (ok: boolean, why?: string) => res({ ok, why }) },
+  })));
+}
+type OnInsert = (text: string, angle: string) => Promise<{ ok: boolean; why?: string }>;
 
 const REWRITE_LABEL: Record<string, string> = { Shorter: 'Shorter', Warmer: 'Warmer', Funnier: 'Funnier', Expert: 'Expert', Question: '+ Question' };
 
@@ -83,6 +91,13 @@ export function Panel({ learnFromPage }: { learnFromPage: () => Promise<{ added:
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // After inserting, shrink the panel so the comment box is in view to review and post.
+  const onInsert: OnInsert = async (text, angle) => {
+    const r = await insertDraft(st.post!.id, text, angle);
+    if (r.ok) setMin(true);
+    return r;
+  };
+
   function dismiss() {
     if (st.post) send({ type: 'event', event: { type: 'dismiss', postId: st.post.id, platform: st.post.platform } }).catch(() => {});
     setState({ panelOpen: false });
@@ -144,7 +159,7 @@ export function Panel({ learnFromPage }: { learnFromPage: () => Promise<{ added:
 
             <section className="fr-drafts" aria-live="polite">
               {st.ownText != null && (
-                <OwnReply key={`own-${st.post.id}`} initial={st.ownText} postId={st.post.id} platform={st.post.platform} post={st.post.scraped} autoPolish />
+                <OwnReply key={`own-${st.post.id}`} initial={st.ownText} postId={st.post.id} platform={st.post.platform} post={st.post.scraped} autoPolish onInsert={onInsert} />
               )}
 
               {load.s === 'loading' && load.partial.length > 0 && (
@@ -193,6 +208,7 @@ export function Panel({ learnFromPage }: { learnFromPage: () => Promise<{ added:
                   platform={st.post!.platform}
                   post={st.post!.scraped}
                   reduce={!!reduce}
+                  onInsert={onInsert}
                 />
               ))}
               {load.s === 'ready' && !load.complete && (
@@ -202,7 +218,7 @@ export function Panel({ learnFromPage }: { learnFromPage: () => Promise<{ added:
                 </button>
               )}
               {load.s === 'ready' && st.ownText == null && (
-                <OwnReply key={`own-empty-${st.post.id}`} initial="" postId={st.post.id} platform={st.post.platform} post={st.post.scraped} />
+                <OwnReply key={`own-empty-${st.post.id}`} initial="" postId={st.post.id} platform={st.post.platform} post={st.post.scraped} onInsert={onInsert} />
               )}
             </section>
 
@@ -245,12 +261,20 @@ function Mark() {
 }
 
 /** One draft: editable text, Copy, rewrite buttons, undo, 👍/👎. */
-function DraftCard({ i, angle, text, setText, postId, platform, post, reduce, own = false }: {
+function DraftCard({ i, angle, text, setText, postId, platform, post, reduce, own = false, onInsert }: {
   i: number; angle: string; text: string; setText: (t: string) => void;
-  postId: string; platform: Platform; post?: ScrapedPost; reduce: boolean; own?: boolean;
+  postId: string; platform: Platform; post?: ScrapedPost; reduce: boolean; own?: boolean; onInsert?: OnInsert;
 }) {
   const tool = useDraftTool({ text, setText, angle, postId, platform, post });
   const [copied, setCopied] = useState(false);
+  const [ins, setIns] = useState<{ s: 'idle' | 'busy' | 'done' } | { s: 'error'; why: string }>({ s: 'idle' });
+  async function insert() {
+    if (!onInsert || ins.s === 'busy') return;
+    setIns({ s: 'busy' });
+    const r = await onInsert(text, angle);
+    setIns(r.ok ? { s: 'done' } : { s: 'error', why: r.why || 'Couldn\u2019t insert. Use Copy instead.' });
+    if (r.ok) setTimeout(() => setIns({ s: 'idle' }), 2500);
+  }
   async function copy() {
     await navigator.clipboard.writeText(text);
     setCopied(true);
@@ -292,19 +316,27 @@ function DraftCard({ i, angle, text, setText, postId, platform, post, reduce, ow
         )}
       </div>
       {tool.error && <p className="fr-err-line">{tool.error}</p>}
+      {ins.s === 'error' && <p className="fr-err-line">{ins.why}</p>}
       <div className="fr-row">
         <span className="fr-count">{text.length} chars</span>
-        <button className={`fr-btn ${copied ? 'is-done' : ''}`} onClick={copy}>
-          {copied ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy</>}
-        </button>
+        <span className="fr-row-actions">
+          <button className={`fr-btn fr-btn--ghost ${copied ? 'is-done' : ''}`} onClick={copy} aria-label="Copy">
+            {copied ? <Check size={14} /> : <Copy size={14} />}
+          </button>
+          {onInsert && (
+            <button className={`fr-btn ${ins.s === 'done' ? 'is-done' : ''}`} onClick={insert} disabled={ins.s === 'busy' || !!tool.busy} title="Put it in the comment box. You review it and press Post.">
+              {ins.s === 'busy' ? 'Inserting…' : ins.s === 'done' ? <><Check size={14} /> Inserted</> : <><CornerDownLeft size={14} /> Insert</>}
+            </button>
+          )}
+        </span>
       </div>
     </motion.article>
   );
 }
 
 /** Your own words: type (or bring from the comment box) and Polish them, keeping your meaning. */
-function OwnReply({ initial, postId, platform, post, autoPolish = false }: {
-  initial: string; postId: string; platform: Platform; post?: ScrapedPost; autoPolish?: boolean;
+function OwnReply({ initial, postId, platform, post, autoPolish = false, onInsert }: {
+  initial: string; postId: string; platform: Platform; post?: ScrapedPost; autoPolish?: boolean; onInsert?: OnInsert;
 }) {
   const [text, setText] = useState(initial);
   const [polished, setPolished] = useState<Draft[] | null>(null);
@@ -385,6 +417,7 @@ function OwnReply({ initial, postId, platform, post, autoPolish = false }: {
           platform={platform}
           post={post}
           reduce
+          onInsert={onInsert}
         />
       ))}
     </div>
@@ -417,6 +450,11 @@ function FactNote({ check }: { check: FactCheck }) {
       )}
     </div>
   );
+}
+
+/** LinkedIn's submit is a plain button labelled "Comment"/"Post"/"Reply" with no aria-label. */
+function textSubmits(): Element[] {
+  return [...document.querySelectorAll('button:not([aria-label])')].filter((b) => /^(comment|post|reply)$/i.test((b.textContent || '').trim()));
 }
 
 /** A small bar under the comment box you're typing in: replies ready, and Polish. */
@@ -454,7 +492,7 @@ function EditorBar() {
       // Sit below the whole comment box, including the site's own toolbar and Post/Comment button,
       // so the bar never covers a button you might click to publish.
       let bottom = r.bottom;
-      const near = [...document.querySelectorAll(SUBMIT)].filter((b) => {
+      const near = [...document.querySelectorAll(SUBMIT), ...textSubmits()].filter((b) => {
         const br = b.getBoundingClientRect();
         return br.height && br.top >= r.top - 4 && br.top <= r.bottom + 120;
       });

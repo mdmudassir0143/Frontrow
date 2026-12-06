@@ -2,6 +2,7 @@ import type { Adapter, ClickSignal } from './adapter';
 import { parseCount, parseRelative, txt } from './adapter';
 import type { PostComment, ScrapedPost } from '@/lib/types';
 import { linkedinSlug } from '@/lib/identity';
+import { waitFor } from './insert';
 
 // LinkedIn ships two feeds: the classic one (data-urn, readable class names) and the newer
 // server-driven one (obfuscated classes, componentkey + data-testid). We support both, and fall
@@ -163,7 +164,9 @@ export const linkedin: Adapter = {
 
     if (testid === 'expandable-text-button' || cls.includes('see-more') || /…\s*more|see more/.test(label2) || /see more/.test(label)) return { type: 'expand', postEl };
     if (cls.includes('comments-comment-box__submit-button') || (btn.closest('form, .comments-comment-box, .comments-comment-texteditor') && /^(post|comment|reply)$/.test(label2))
-      || (postEl && /^(post|comment|reply)$/.test(label2) && postEl.querySelector('[contenteditable="true"]'))) {
+      // New feed: the submit button is a plain "Comment" button with no aria-label
+      // (the action-bar Comment button has aria-label="Comment" and shows the count).
+      || (postEl && !label && /^(post|comment|reply)$/.test(label2) && postEl.querySelector('[contenteditable="true"]'))) {
       const box = btn.closest('form, .comments-comment-box, .comments-comment-texteditor') || postEl;
       const editor = box?.querySelector<HTMLElement>('.ql-editor, [contenteditable="true"]');
       return { type: 'comment', postEl, text: txt(editor) };
@@ -176,6 +179,13 @@ export const linkedin: Adapter = {
     if (/^repost/.test(label) || /^repost$/.test(label2)) return { type: 'repost', postEl };
     if (/^save\b/.test(label) || /^save$/.test(label2)) return { type: 'save', postEl };
     return null;
+  },
+
+  async openEditor(el) {
+    const existing = el.querySelector<HTMLElement>('[contenteditable="true"]');
+    if (existing) return existing;
+    el.querySelector<HTMLElement>(SEL.commentBtn)?.click();
+    return waitFor(() => el.querySelector<HTMLElement>('[contenteditable="true"]'));
   },
 
   comments(el) {
