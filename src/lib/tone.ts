@@ -22,10 +22,15 @@ const SARCASM = [
   /\bwhat could (possibly )?go wrong\b/i,
 ];
 
+const NEWS_LABEL = /^\s*(the \w+|why( it)? matters?|why|what|how|who|when|context|background|update|note|tl;?dr|bottom line|takeaway|key \w+|result|source|link|role|location|date|deadline|apply|details?|summary|step \d+|day \d+|q|a|pros?|cons?|ps|p\.s\.|edit)\s*:/i;
+
 /** Signals in the text itself. `sure` = no need to ask the model. */
 export function toneFromText(text: string): ToneRead {
   const t = text.trim();
-  const dialogueLines = (t.match(/^\s*[A-Za-z][A-Za-z ]{0,20}:\s+\S/gm) || []).length;
+  // Chat-style lines ("Me: ...", "Boss: ...") are a joke format; news-style labels ("The move: ...",
+  // "Why it matters: ...") are not. A dialogue line has a 1-2 word speaker and a short line.
+  const dialogueLines = (t.match(/^\s*[A-Za-z]+(?: [A-Za-z]+)?:[ \t]+[^\n]{1,90}$/gm) || [])
+    .filter((l) => !NEWS_LABEL.test(l)).length;
   if (SARCASM.some((r) => r.test(t))) return { tone: 'sarcasm', sure: true };
   if (dialogueLines >= 2 || JOKE.some((r) => r.test(t))) return { tone: 'joke', sure: true };
   const words = t.split(/\s+/).length;

@@ -501,3 +501,13 @@ describe('draftsFrom: drafts in the odd shapes llama3.2 returns', () => {
     expect(got({ drafts: [{ angle: 'Supportive', text: 'Nice one.' }, { angle: 'Short' }] })).toHaveLength(1);
   });
 });
+
+describe('tone: news-style labels are not a joke', () => {
+  it('keeps "The move: / Why it matters:" posts serious and real dialogue a joke', async () => {
+    const { toneFromText } = await import('@/lib/tone');
+    expect(toneFromText("The move: a payments network has appointed its first CEO, previously chief business officer at a clearing company.\nWhy it matters: the new schemes body is led by someone from the national clearing operator.").tone).toBe('serious');
+    expect(toneFromText('Role: Backend engineer\nLocation: Remote\nApply: link in comments').tone).toBe('serious');
+    expect(toneFromText("Me: I'm great at Excel\nInterviewer: So you know VLOOKUP?\nMe: ...").tone).toBe('joke');
+    expect(toneFromText('Junior dev: it works on my machine\nSenior dev: then we ship your machine').tone).toBe('joke');
+  });
+});
