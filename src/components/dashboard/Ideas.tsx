@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { motion } from 'motion/react';
 import { ChevronDown, CornerUpRight, RotateCcw, CheckCheck } from 'lucide-react';
@@ -21,15 +21,8 @@ export function Ideas({ status, platform }: { status: AIStatus | null; platform?
   const row = useLiveQuery(() => db.suggestions.get(`ideas:${todayKey()}`), [], null);
   // Through the background worker, so it shares the one-request-at-a-time queue with your comments.
   const gen = useAction((regenerate: boolean, auto: boolean = false) => send({ type: 'ideas:generate', regenerate, auto }));
-  const tried = useRef(false);
-
-  // Write today's ideas automatically once, when the AI is ready and nothing is cached.
-  useEffect(() => {
-    if (row === undefined && status?.ok && !tried.current) {
-      tried.current = true;
-      gen.run(false, true); // automatic: anything you ask for goes first
-    }
-  }, [row, status?.ok]);
+  // No automatic run here: on a 16 GB Mac the big model takes minutes, so today's ideas are written in
+  // the background while you're away from LinkedIn/X. "Write now" is there if you want them sooner.
 
   const all = row?.ideas;
   const ideas = all && platform ? all.filter((i) => i.platform === platform) : all;
@@ -43,7 +36,7 @@ export function Ideas({ status, platform }: { status: AIStatus | null; platform?
               <div className="grid gap-4 pt-2"><div className="skeleton h-6 w-3/4" /><Skeleton lines={3} /></div>
             </li>
           ))}
-          <p className="kicker">Writing in your voice on this Mac — this can take up to a minute</p>
+          <p className="kicker">Writing in your voice on this Mac with your best model. This takes a few minutes; comments you ask for go first.</p>
         </ol>
       )}
 
@@ -56,11 +49,12 @@ export function Ideas({ status, platform }: { status: AIStatus | null; platform?
 
       {!ideas && !gen.busy && !gen.error && (
         <div className="rounded-2xl border border-dashed border-rule p-8 text-center">
-          <p className="font-display text-[18px] leading-tight">Nothing written for today yet.</p>
+          <p className="font-display text-[18px] leading-tight">Today's ideas aren't written yet.</p>
           <p className="mx-auto mt-2 max-w-md text-[13.5px] text-ink-2">
-            Ideas are built from your niche, what you've lingered on in your feed, and what's trending.
+            Frontrow writes them with your best model while you're away from LinkedIn and X (it takes a few minutes),
+            so they're ready when you come back. They're built from your niche, what you lingered on, and what's trending.
           </p>
-          <Button variant="ember" className="mt-5" onClick={() => gen.run(false)} disabled={!status?.ok}>Write today's ideas</Button>
+          <Button variant="ember" className="mt-5" onClick={() => gen.run(false)} disabled={!status?.ok}>Write now (a few minutes)</Button>
         </div>
       )}
 

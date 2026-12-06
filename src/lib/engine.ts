@@ -344,6 +344,8 @@ const IDLE_MS = 20_000, MAX_PER_10_MIN = 2, MIN_SCORE = 75;
 
 /** Called whenever you're active on LinkedIn/X (scrolling, clicking). */
 export function noteActivity() { lastActivity = Date.now(); }
+/** Milliseconds since you were last active on LinkedIn/X. */
+export const idleFor = () => Date.now() - lastActivity;
 
 export async function prefetchHot(results: Record<string, ScoreResult>) {
   const s = await getSettings();

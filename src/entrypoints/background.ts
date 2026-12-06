@@ -1,10 +1,11 @@
 import { getSettings, nicheList, saveSettings } from '@/lib/settings';
-import { ingestPosts, suggestComments, setPaused, postIdeas, customPost, prefetchHot, rewriteComment, rescoreAll, noteActivity, exportMemory } from '@/lib/engine';
-import { recordEvent, addVoiceSamples, consolidate } from '@/lib/memory';
-import { aiStatus, warmUp } from '@/lib/ai';
+import { ingestPosts, suggestComments, setPaused, postIdeas, customPost, prefetchHot, rewriteComment, rescoreAll, noteActivity, exportMemory, idleFor, todayKey } from '@/lib/engine';
+import { recordEvent, addVoiceSamples, consolidate, refreshStyleCard } from '@/lib/memory';
+import { aiStatus, warmUp, aiBusy } from '@/lib/ai';
 import { getTrends } from '@/lib/trends';
-import { kvGet, kvSet } from '@/lib/db';
+import { db, kvGet, kvSet } from '@/lib/db';
 import { recordOutcome } from '@/lib/results';
+import { backupNow as runBackup } from '@/lib/backup';
 import { STREAM_PORT, type Request, type StreamMessage, type StreamRequest } from '@/lib/messages';
 
 const DASHBOARD = '/dashboard.html';
@@ -67,7 +68,7 @@ async function warmIfIdle() {
 async function handle(msg: Request): Promise<unknown> {
   switch (msg.type) {
     case 'posts:seen': {
-      noteActivity();
+      rememberActivity();
       const results = await ingestPosts(msg.posts.slice(0, 50));
       prefetchHot(results).catch(() => {});
       return results;
@@ -97,7 +98,7 @@ async function handle(msg: Request): Promise<unknown> {
       await rescoreAll();
       return { saved: true };
     }
-    case 'event': noteActivity(); return recordEvent(msg.event, await getSettings());
+    case 'event': rememberActivity(); return recordEvent(msg.event, await getSettings());
     case 'own:samples': return { added: (await getSettings()).paused ? 0 : await addVoiceSamples(msg.samples) };
     case 'suggest:comment': return suggestComments(msg.postId, { regenerate: msg.regenerate, post: msg.post });
     case 'post:focus': await kvSet('focusPost', { id: msg.postId, platform: msg.platform, t: Date.now() }); return { ok: true };
@@ -111,16 +112,32 @@ async function handle(msg: Request): Promise<unknown> {
 }
 
 /** Save your memory (no API keys) to Downloads/Frontrow backups/frontrow-YYYY-MM-DD.json. */
-async function backupNow(): Promise<string> {
-  const data = JSON.stringify(await exportMemory());
-  // Service workers can't make blob URLs, so the file goes out as a base64 data URL.
-  const bytes = new TextEncoder().encode(data);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  const file = `Frontrow backups/frontrow-${new Date().toISOString().slice(0, 10)}.json`;
-  await browser.downloads.download({ url: `data:application/json;base64,${btoa(bin)}`, filename: file, saveAs: false, conflictAction: 'overwrite' });
-  await kvSet('lastBackup', Date.now());
-  return file;
+const backupNow = () => runBackup((o) => browser.downloads.download(o));
+
+// Today's ideas use the big model (minutes on a 16 GB Mac), so they're written while you're away:
+// no LinkedIn/X activity for 8 minutes, nothing else using the model, and only once a day.
+let ideasRunning = false;
+// The worker restarts often; keep "last active" in session storage so a restart doesn't look like idleness.
+let savedAt = 0;
+function rememberActivity() {
+  noteActivity();
+  if (Date.now() - savedAt > 30_000) { savedAt = Date.now(); browser.storage.session.set({ lastActivity: savedAt }).catch(() => {}); }
+}
+async function idleMs() {
+  const { lastActivity = 0 } = await browser.storage.session.get('lastActivity').catch(() => ({} as any));
+  return Math.min(idleFor(), Date.now() - (lastActivity || 0));
+}
+async function maybeWriteIdeas() {
+  if (ideasRunning || aiBusy()) return;
+  const idle = await idleMs();
+  // The style card is quick (small model, a few seconds): refresh it after 2 idle minutes if needed.
+  if (idle >= 2 * 60_000) await refreshStyleCard(await getSettings()).catch(() => {});
+  if (aiBusy() || idle < 8 * 60_000 || new Date().getHours() < 6) return;
+  if ((await db.suggestions.get(`ideas:${todayKey()}`))?.ideas?.length) return;
+  const s = await getSettings();
+  if (s.paused || !s.onboarded) return;
+  ideasRunning = true;
+  try { await postIdeas({ auto: true }); } catch { /* you needed the model, or it failed: try again later */ } finally { ideasRunning = false; }
 }
 
 async function dailyJobs() {
@@ -165,15 +182,20 @@ export default defineBackground(() => {
 
   browser.runtime.onInstalled.addListener(async ({ reason }) => {
     browser.alarms.create('daily', { periodInMinutes: 60 });
+    browser.alarms.create('ideas', { periodInMinutes: 5 });
     if (UNPACKED) browser.alarms.create('build-check', { periodInMinutes: 0.5 });
     if (reason === 'install') await openDashboard('welcome');
     if (reason === 'update') await reinjectOpenTabs();
   });
 
-  browser.runtime.onStartup.addListener(() => { dailyJobs(); });
+  browser.runtime.onStartup.addListener(() => {
+    browser.alarms.create('ideas', { periodInMinutes: 5 });
+    dailyJobs();
+  });
 
   browser.alarms.onAlarm.addListener((a) => {
     if (a.name === 'daily') dailyJobs();
+    if (a.name === 'ideas') maybeWriteIdeas();
     if (a.name === 'build-check') checkForNewBuild();
   });
 });
