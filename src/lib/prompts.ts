@@ -4,7 +4,8 @@ import { truncate } from './text';
 import type { DraftFeedback, Settings, StoredPost, TrendItem, VoiceSample, EditPair } from './types';
 import type { Tone, ToneRead } from './tone';
 
-type Voice = { profile?: string; rules?: string[] };
+/** `card` = the short daily style summary; when present it replaces the long profile, rules and examples. */
+type Voice = { profile?: string; rules?: string[]; card?: string };
 type Example = Pick<VoiceSample, 'kind' | 'platform' | 'text'>;
 
 const BANNED = [
@@ -22,6 +23,10 @@ function aboutYou(s: Settings, voice?: Voice) {
     s.languages && `Writes in: ${s.languages}`,
     s.avoid && `Never talk about: ${s.avoid}`,
   ].filter(Boolean) as string[];
+  if (voice?.card) {
+    lines.push(`How they write (style card, learned from their writing, edits and feedback): ${voice.card}`);
+    return lines.join('\n');
+  }
   if (voice?.profile) lines.push(`Voice profile (learned from their writing): ${voice.profile}`);
   if (voice?.rules?.length) lines.push(`Style rules learned from how they edit drafts:\n- ${voice.rules.join('\n- ')}`);
   return lines.join('\n');
@@ -149,7 +154,7 @@ TONE EXAMPLE (a different post, for style only)
 Post: "Shipped our new onboarding today. Took 3 rewrites."
 Good: "Congrats on shipping it! Third rewrite is usually the one that sticks."
 Bad: "What metrics are you using to evaluate onboarding conversion across cohorts?" (too formal, ignores the mood)
-${feedbackBlock(feedback, whatWorks)}
+${feedbackBlock(feedback, whatWorks, !!voice?.card)}
 Reply with JSON only: {"drafts":[{"angle":"...","text":"..."}]}`;
 
   // ---- dynamic: depends on this post ----
@@ -160,7 +165,7 @@ Reply with JSON only: {"drafts":[{"angle":"...","text":"..."}]}`;
     ? (x ? 'Under 140 characters each.' : '1-2 short sentences each.')
     : (x ? 'Under 240 characters each.' : '1-3 sentences each, under 350 characters.');
   const prompt = `THE PERSON'S PAST WRITING (voice only, different topics)
-${examplesBlock(examples?.slice(0, 2), 280)}
+${examplesBlock(examples?.slice(0, voice?.card ? 1 : 2), 280)}
 ${human.length ? `\nREAL COMMENTS THAT GOT LIKES (tone only)\n${human.map((c) => `- ${truncate(c.text, 160)}`).join('\n')}\n` : ''}
 THE POST (${x ? 'X' : 'LinkedIn'}) by ${post.author || 'someone'}${post.authorHeadline ? `, ${truncate(post.authorHeadline, 80)}` : ''}
 """
@@ -344,7 +349,8 @@ ${INTENT_TASK[replyIntent(text)]}
 ${tone === 'joke' || tone === 'sarcasm' ? 'The post is a joke/sarcastic, so keep both versions light and playful. Never take the post literally.\n' : ''}Both: keep their meaning and stance exactly. Do not add facts, numbers, experiences, plans or claims about the person that are not in their reply. Never repeat or quote sentences from the post. Normal sentence case.`;
 
 /** Turn 👍/👎 and rewrite habits into lines for the comment prompt. */
-export function feedbackBlock(f?: DraftFeedback, whatWorks = ''): string {
+export function feedbackBlock(f?: DraftFeedback, whatWorks = '', hasCard = false): string {
+  if (hasCard) return whatWorks ? `\nWHAT THEY TOLD US ABOUT PAST DRAFTS\n${whatWorks}\n` : '';
   if (!f && !whatWorks) return '';
   f ??= { liked: [], disliked: [], rewrites: {} };
   const lines: string[] = whatWorks ? [whatWorks] : [];
@@ -361,4 +367,15 @@ export function feedbackBlock(f?: DraftFeedback, whatWorks = ''): string {
   if (liked.length) lines.push(`Replies they liked (aim for this):\n${liked.map((d) => `- ${truncate(d.text, 140)}`).join('\n')}`);
   if (disliked.length) lines.push(`Replies they rejected (avoid this style):\n${disliked.map((d) => `- ${truncate(d.text, 140)}`).join('\n')}`);
   return lines.length ? `\nWHAT THEY TOLD US ABOUT PAST DRAFTS\n${lines.join('\n')}\n` : '';
+}
+
+/** Compress what we know about their writing into a short card used by every reply prompt. */
+export function styleCardPrompt({ profile, rules, liked, disliked, habits, samples }: {
+  profile?: string; rules: string[]; liked: string[]; disliked: string[]; habits: string[]; samples: string[];
+}) {
+  return {
+    system: 'You summarise how ONE person writes social media replies, so another writer can imitate them. Reply with JSON only.',
+    prompt: `${profile ? `Voice profile:\n${profile}\n\n` : ''}${rules.length ? `Style rules:\n- ${rules.join('\n- ')}\n\n` : ''}${habits.length ? `Habits:\n- ${habits.join('\n- ')}\n\n` : ''}${liked.length ? `Replies they liked:\n- ${liked.map((t) => truncate(t, 160)).join('\n- ')}\n\n` : ''}${disliked.length ? `Replies they rejected:\n- ${disliked.map((t) => truncate(t, 160)).join('\n- ')}\n\n` : ''}${samples.length ? `Some of their own writing:\n- ${samples.map((t) => truncate(t, 200)).join('\n- ')}\n\n` : ''}Write a style card of at most 70 words: tone, typical length, sentence style, punctuation and emoji habits, words or phrases they use, what they like in replies and what to avoid. Plain sentences, no examples copied, no names.
+Return JSON: {"card":"..."}`,
+  };
 }

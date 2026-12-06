@@ -2,7 +2,7 @@
 import { db, kvGet, kvSet, type WeightMap } from './db';
 import { extractTopics, textSimilarity, countEmoji, cosine, jaccard, tokenize, hashText } from './text';
 import { completeJSON, embed } from './ai';
-import { voiceProfilePrompt } from './prompts';
+import { styleCardPrompt, voiceProfilePrompt } from './prompts';
 import { rememberMyComment } from './results';
 import type { EditPair, MemoryEvent, Platform, Settings, VoiceProfile, VoiceSample, DraftFeedback } from './types';
 
@@ -69,6 +69,7 @@ async function learnFromFeedback(e: MemoryEvent) {
     f.rewrites[e.angle] = (f.rewrites[e.angle] || 0) + 1;
   }
   await kvSet('draftFeedback', f);
+  await kvSet('styleDirty', true);
 }
 
 /** The user wrote a comment: save it as a voice sample, and learn from how they edited our draft. */
@@ -85,6 +86,7 @@ async function learnFromOwnComment(event: MemoryEvent) {
   if (best && bestSim > 0.25 && best.text!.trim() !== event.text!.trim()) {
     await db.edits.add({ t: Date.now(), platform: event.platform, draft: best.text!, final: event.text!, similarity: bestSim });
     await kvSet('voiceDirty', true);
+    await kvSet('styleDirty', true);
   }
 }
 
@@ -100,6 +102,7 @@ export async function addVoiceSamples(samples: { platform: Platform; kind: 'post
   if (!rows.length) return 0;
   await db.voice.bulkPut(rows);
   await kvSet('voiceDirty', true);
+  await kvSet('styleDirty', true);
   const posts = rows.filter((r) => r.kind === 'post');
   if (posts.length) {
     const hist = await kvGet<{ t: number; topics: string[]; platform: Platform }[]>('topicHistory', []);
@@ -191,6 +194,7 @@ export async function consolidate(s: Settings, { force = false } = {}) {
         if (Array.isArray(data.rules)) voice.rules = data.rules.map(String).slice(0, 8);
         voice.updatedAt = now;
         await kvSet('voiceDirty', false);
+        await kvSet('styleDirty', true);
       } catch (e: any) {
         voiceError = e.message;
       }
@@ -206,5 +210,39 @@ export async function consolidate(s: Settings, { force = false } = {}) {
 /** Voice as used in prompts: your own rules win, then learned, then heuristic. */
 export async function getVoice() {
   const v = { ...EMPTY_VOICE, ...(await kvGet<VoiceProfile>('voiceProfile', EMPTY_VOICE)) };
-  return { ...v, rules: [...new Set([...v.userRules, ...v.rules, ...v.autoRules])].slice(0, 12) };
+  const card = (await kvGet<{ text: string; t: number } | null>('styleCard', null))?.text;
+  return { ...v, rules: [...new Set([...v.userRules, ...v.rules, ...v.autoRules])].slice(0, 12), card };
+}
+
+/**
+ * The style card: a ~70-word summary of how you write (profile, rules, liked/rejected drafts, rewrite
+ * habits, samples). Reply prompts use it instead of all of that, so they're much shorter and faster.
+ * Rebuilt in the background when something changed, at most once a day otherwise.
+ */
+export async function refreshStyleCard(s: Settings, { force = false } = {}) {
+  const cur = await kvGet<{ text: string; t: number } | null>('styleCard', null);
+  const dirty = await kvGet('styleDirty', true);
+  if (!force && cur && !dirty && Date.now() - cur.t < 86_400_000) return cur.text;
+  const v = { ...EMPTY_VOICE, ...(await kvGet<VoiceProfile>('voiceProfile', EMPTY_VOICE)) };
+  const f = await kvGet<DraftFeedback>('draftFeedback', EMPTY_FEEDBACK);
+  const samples = (await db.voice.toArray()).sort((a, b) => b.t - a.t).slice(0, 4).map((x) => x.text);
+  const rules = [...new Set([...v.userRules, ...v.rules, ...v.autoRules])].slice(0, 12);
+  if (!v.profile && !rules.length && !f.liked.length && !f.disliked.length && samples.length < 2) return cur?.text; // nothing to learn from yet
+  const total = Object.values(f.rewrites).reduce((a, b) => a + b, 0);
+  const habits = Object.entries(f.rewrites).filter(([, n]) => n >= 3 && n / Math.max(total, 1) >= 0.25).map(([k]) => `Often asks for: ${k}`);
+  const { data } = await completeJSON(s, {
+    ...styleCardPrompt({ profile: v.profile, rules, liked: f.liked.slice(-4).map((x) => x.text), disliked: f.disliked.slice(-4).map((x) => x.text), habits, samples }),
+    purpose: 'fast', priority: 'background', maxTokens: 180, temperature: 0.2,
+  });
+  // Small models often return the card as fields ({tone, length, avoid...}): turn those into short sentences.
+  const raw = data?.card ?? data;
+  const flat = typeof raw === 'string' ? raw
+    : raw && typeof raw === 'object'
+      ? Object.entries(raw).map(([k, v]) => `${k.charAt(0).toUpperCase()}${k.slice(1)}: ${Array.isArray(v) ? v.join(', ') : String(v)}.`).join(' ')
+      : '';
+  const text = flat.replace(/\.\./g, '.').replace(/\s+/g, ' ').trim().split(/\s+/).slice(0, 90).join(' ');
+  if (!text) return cur?.text;
+  await kvSet('styleCard', { text, t: Date.now() });
+  await kvSet('styleDirty', false);
+  return text;
 }
