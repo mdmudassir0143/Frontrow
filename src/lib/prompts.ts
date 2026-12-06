@@ -60,9 +60,9 @@ function toneGuide(t: ToneRead) {
   return t.tone === 'sarcasm'
     ? `THIS POST IS SARCASTIC: it says the opposite of what it means and mocks something.${about}
 Do NOT take it literally. Never praise, agree with or explain the literal words. Reply in the same dry, playful spirit.
-Example (different topic). Post: "Just add AI to your pitch deck and watch the valuation triple."
-Good: "Step 2: rename the company to something.ai" | Good: "Investors hate this one simple trick"
-Bad: "AI really does add a lot of value to startups!" (took it literally)`
+Example (different topic, never reuse its words). Post: "Love how the smoke alarm cheers me on every time I cook."
+Good: "Your most loyal fan, honestly" | Good: "At least someone appreciates your cooking"
+Bad: "Remember to test your smoke alarm regularly!" (took it literally)`
     : `THIS POST IS A JOKE.${about} Get the punchline and play along like a friend would.
 Do NOT take it literally, do NOT congratulate, do NOT turn it into advice.
 Example (different topic). Post: "Me: I'm great at Excel. Interviewer: So you know VLOOKUP? Me: ..."

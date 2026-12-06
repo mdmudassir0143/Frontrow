@@ -98,8 +98,8 @@ const inFlight = new Map<string, InFlight>();
 let lastInteractive = 0;
 
 // Distinctive words from the prompt's examples: a draft using them (when the post doesn't) copied the example.
-const EXAMPLE_WORDS = /\b(onboarding|third rewrite|vlookup|excel|pivot tables?|pitch deck|something\.ai|valuation|investors hate)\b/i;
-function copiesExample(draft: string, postText: string) {
+const EXAMPLE_WORDS = /\b(onboarding|third rewrite|vlookup|excel|pivot tables?|pitch deck|something\.ai|valuation|investors hate|smoke alarm|loyal fan|cook(?:ing)?)\b/i;
+export function copiesExample(draft: string, postText: string) {
   const m = draft.match(EXAMPLE_WORDS);
   return !!m && !postText.toLowerCase().includes(m[0].toLowerCase());
 }
@@ -112,10 +112,33 @@ function cancelWith(entry: InFlight, signal?: AbortSignal, listener?: Partial) {
   }, { once: true });
 }
 
-function cleanDrafts(raw: { angle?: string; text?: string }[], angles: string[] = []): Draft[] {
+/**
+ * The drafts in whatever shape a small model returned them: the reply under another key
+ * ({"angle":"Short","you":"..."}), the reply in "angle" ({"angle":"Coffee number 5, maybe?"}),
+ * or a draft left outside the array ({"drafts":[...],"angle":"Answer","text":"..."}).
+ */
+export function draftsFrom(data: any, angles: string[] = []): { angle?: string; text?: string }[] {
+  if (!data || typeof data !== 'object') return [];
+  const list: any[] = Array.isArray(data.drafts) ? [...data.drafts] : Array.isArray(data) ? [...data] : [];
+  if (typeof data.text === 'string' && data.text.trim()) list.push({ angle: data.angle, text: data.text });
+  const known = new Set(angles.map((a) => a.toLowerCase()));
+  return list.filter((d) => d && typeof d === 'object').map((d) => {
+    if (typeof d.text === 'string' && d.text.trim()) return { angle: d.angle, text: d.text };
+    const other = Object.entries(d).filter(([k, v]) => k !== 'angle' && typeof v === 'string' && v.trim().length > 3).map(([k, v]) => [k, String(v)] as const);
+    // The reply as a value under an odd key, or the reply written as the key itself.
+    const best = other.sort((a, b) => b[1].length - a[1].length)[0];
+    const asKey = Object.keys(d).filter((k) => k !== 'angle' && k.split(' ').length >= 4).sort((a, b) => b.length - a.length)[0];
+    if (best && best[1].split(' ').length >= 3) return { angle: d.angle, text: best[1] };
+    if (asKey) return { angle: d.angle, text: asKey };
+    if (typeof d.angle === 'string' && !known.has(d.angle.toLowerCase()) && d.angle.split(' ').length >= 3) return { angle: '', text: d.angle };
+    return {};
+  });
+}
+
+export function cleanDrafts(raw: { angle?: string; text?: string }[], angles: string[] = []): Draft[] {
   return raw
     // Small models sometimes put the reply in "angle" and leave "text" empty: recover it.
-    .map((d, i) => (d && !String(d.text ?? '').trim() && String(d.angle ?? '').length > 25
+    .map((d, i) => (d && !String(d.text ?? '').trim() && String(d.angle ?? '').length > 25 && !angles.includes(String(d.angle))
       ? { angle: angles[i] || 'Draft', text: String(d.angle) } : d))
     // ...or mangle the label ("1", "Draft"): use the style we asked for in that position.
     .map((d, i) => (d && angles[i] && !angles.includes(String(d.angle)) ? { ...d, angle: angles[i] } : d))
@@ -225,10 +248,25 @@ export async function suggestComments(postId: string, { regenerate = false, post
       },
     });
     const sources = `${post.text} ${(post.comments || []).map((c) => c.text).join(' ')} ${s.niche} ${s.goals} ${s.audience} ${s.name}`;
-    const added = cleanDrafts(Array.isArray(data.drafts) ? data.drafts : [], commentAngles(post.platform, post.text, mode, tone.tone))
-      .map((d) => ({ ...d, text: dropUnknownCodes(d.text, sources) }))
-      .filter((d) => !copiesExample(d.text, post.text))
-      .filter((d) => d.text.length > 3);
+    const angles = commentAngles(post.platform, post.text, mode, tone.tone);
+    const usable = (d: any) => cleanDrafts(draftsFrom(d, angles), angles)
+      .map((x) => ({ ...x, text: dropUnknownCodes(x.text, sources) }))
+      .filter((x) => !copiesExample(x.text, post.text))
+      .filter((x) => x.text.length > 3);
+    let added = usable(data);
+    // The small model sometimes garbles one reply, or writes one the safety checks have to drop.
+    // Ask once more for the styles still missing, so you get the full set instead of one.
+    const missing = angles.filter((a) => !added.some((d) => d.angle === a));
+    if (missing.length && added.length < angles.length && !entry.ctrl.signal.aborted) {
+      try {
+        const retry = await completeJSON<{ drafts: Draft[] }>(s, {
+          ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: [...base, ...added], feedback, whatWorks, tone }),
+          purpose: 'fast', signal: entry.ctrl.signal, priority: background ? 'background' : 'user', maxTokens: 200, temperature: 0.6,
+        });
+        const more = usable(retry.data).filter((d) => !added.some((a) => a.angle === d.angle || a.text === d.text));
+        added = [...added, ...more.map((d, i) => (angles.includes(d.angle) ? d : { ...d, angle: missing[i] || d.angle }))].slice(0, angles.length);
+      } catch (e) { if (entry.ctrl.signal.aborted) throw e; }
+    }
     if (!added.length) throw new Error('The model did not return any drafts. Try again.');
     const drafts = [...base, ...added].slice(0, 6);
     const usedComments = post.comments?.length ?? 0;

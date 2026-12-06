@@ -485,3 +485,19 @@ describe('best-time reminders', () => {
     expect(reminderDue(best, tue(9, 10), { postedToday: false, lastSentDay: tue(9).toDateString() })).toBeNull(); // already reminded
   });
 });
+
+describe('draftsFrom: drafts in the odd shapes llama3.2 returns', () => {
+  it('recovers misplaced, mislabeled and stray drafts', async () => {
+    const { draftsFrom, cleanDrafts } = await import('@/lib/engine');
+    const angles = ['Supportive', 'Short'];
+    const got = (d: any) => cleanDrafts(draftsFrom(d, angles), angles).map((x) => x.angle + ': ' + x.text);
+    // reply under the wrong key
+    expect(got({ drafts: [{ angle: 'Supportive', text: 'Totally agree with this.' }, { angle: 'Short', you: 'Shipping to 40 customers is a big deal.' }] })).toHaveLength(2);
+    // reply written in "angle"
+    expect(got({ drafts: [{ angle: 'Supportive', text: 'Fingers crossed for green.' }, { angle: 'Coffee number 5, maybe?' }] })[1]).toMatch(/^Short: Coffee number 5/);
+    // second draft left outside the array
+    expect(got({ drafts: [{ angle: 'Supportive', text: 'Same here, honestly.' }], angle: 'Short', text: 'Same, running low on space.' })).toHaveLength(2);
+    // a bare label is not a reply
+    expect(got({ drafts: [{ angle: 'Supportive', text: 'Nice one.' }, { angle: 'Short' }] })).toHaveLength(1);
+  });
+});
