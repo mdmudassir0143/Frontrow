@@ -467,6 +467,9 @@ describe('goals and streak', () => {
     expect(g.week.map((d) => d.hit)).toEqual([false, true, false, true, true, true, false]);
     // Per network: only LinkedIn comments count when filtering to LinkedIn; the X post isn't in this week.
     expect(goalState(events, samples, { commentGoal: 5, postGoal: 2 }, now, 'x').commentsToday).toBe(0);
+    // The same comment recorded three times (double click) counts once.
+    const dup = Array.from({ length: 3 }, () => ({ t: day(0), type: 'comment' as const, platform: 'linkedin' as const, text: 'Great point' }));
+    expect(goalState(dup, [], { commentGoal: 5, postGoal: 2 }, now, 'linkedin').commentsToday).toBe(1);
   });
 });
 

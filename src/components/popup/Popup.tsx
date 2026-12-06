@@ -150,7 +150,7 @@ export function Popup() {
                 <ArrowUpRight size={14} className="transition-transform group-hover:-translate-y-px group-hover:translate-x-px" />
               </button>
             )}
-            {settings.onboarded && <GoalStrip settings={settings} />}
+            {settings.onboarded && <GoalStrip settings={settings} platform={tab} />}
             {broken && (
               <div role="alert" className="rounded-[12px] border border-err/40 bg-err-soft/40 px-3.5 py-3 text-[12.5px] leading-relaxed">
                 <div className="font-medium text-err">Frontrow can't read posts on {SITES[tab].label} right now</div>

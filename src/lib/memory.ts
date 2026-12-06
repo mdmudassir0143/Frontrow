@@ -32,6 +32,11 @@ async function bump(key: string, deltas: WeightMap) {
 export async function recordEvent(ev: Omit<MemoryEvent, 't'> & { t?: number }, s: Settings) {
   if (s.paused) return { paused: true };
   const event: MemoryEvent = { ...ev, t: ev.t ?? Date.now() };
+  // The same comment sent twice (double click, slow site, retry) is one comment.
+  if (event.type === 'comment' && event.text) {
+    const recent = await db.events.where('t').above(event.t - 30 * 60_000).filter((e) => e.type === 'comment' && e.text === event.text).count();
+    if (recent) return { duplicate: true };
+  }
   await db.events.add(event);
   const v = signalValue(event);
   const post = event.postId ? await db.posts.get(event.postId) : undefined;

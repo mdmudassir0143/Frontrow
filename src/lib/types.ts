@@ -190,6 +190,9 @@ export interface Settings {
   /** Comments to post per day, and posts per week (goal + streak). */
   dailyCommentGoal: number;
   weeklyPostGoal: number;
+  /** The same goals for X (the two above are LinkedIn's). */
+  xDailyCommentGoal: number;
+  xWeeklyPostGoal: number;
   /** A notification during your best posting window, at most once a day per network. */
   reminders: boolean;
 }

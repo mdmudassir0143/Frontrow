@@ -37,6 +37,8 @@ export const DEFAULT_SETTINGS: Settings = {
   weeklyBackup: true,
   dailyCommentGoal: 5,
   weeklyPostGoal: 2,
+  xDailyCommentGoal: 5,
+  xWeeklyPostGoal: 3,
   reminders: true,
 };
 

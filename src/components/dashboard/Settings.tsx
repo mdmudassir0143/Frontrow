@@ -172,14 +172,16 @@ export function SettingsView({ settings, save, status, refreshStatus }: {
       </Group>
 
       <Group title="Goals and reminders" desc="Small daily targets keep you visible. The streak counts days in a row you hit the comment goal.">
-        <div className="grid gap-5 sm:grid-cols-2">
-          <Field label={`Comments per day: ${d.dailyCommentGoal}`}>
-            <input type="range" min={1} max={20} value={d.dailyCommentGoal} onChange={(e) => set('dailyCommentGoal', +e.target.value)} className="accent-[var(--color-ember)]" />
-          </Field>
-          <Field label={`Posts per week: ${d.weeklyPostGoal}`}>
-            <input type="range" min={1} max={14} value={d.weeklyPostGoal} onChange={(e) => set('weeklyPostGoal', +e.target.value)} className="accent-[var(--color-ember)]" />
-          </Field>
-        </div>
+        {([['LinkedIn', 'dailyCommentGoal', 'weeklyPostGoal'], ['X', 'xDailyCommentGoal', 'xWeeklyPostGoal']] as const).map(([name, c, p]) => (
+          <div key={name} className="grid gap-5 sm:grid-cols-2">
+            <Field label={`${name}: comments per day: ${d[c]}`}>
+              <input type="range" min={1} max={30} value={d[c]} onChange={(e) => set(c, +e.target.value)} className="accent-[var(--color-ember)]" />
+            </Field>
+            <Field label={`${name}: posts per week: ${d[p]}`}>
+              <input type="range" min={1} max={21} value={d[p]} onChange={(e) => set(p, +e.target.value)} className="accent-[var(--color-ember)]" />
+            </Field>
+          </div>
+        ))}
         <label className="flex items-center justify-between gap-6">
           <span>
             <span className="block text-[14px] font-medium">Best-time reminders</span>

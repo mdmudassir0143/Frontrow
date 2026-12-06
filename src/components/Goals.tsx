@@ -1,19 +1,20 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Flame } from 'lucide-react';
 import { db } from '@/lib/db';
-import { goalState, type GoalState } from '@/lib/goals';
+import { goalsFor, goalState, type GoalState } from '@/lib/goals';
 import type { Platform, Settings } from '@/lib/types';
 import { cx } from './dashboard/ui';
 
-export function useGoals(settings: Settings, platform?: Platform): GoalState | undefined {
+export function useGoals(settings: Settings, platform: Platform): GoalState | undefined {
+  const goals = goalsFor(settings, platform);
   return useLiveQuery(async () => {
     const since = Date.now() - 90 * 86_400_000;
     const [events, samples] = await Promise.all([
       db.events.where('t').above(since).filter((e) => e.type === 'comment').toArray(),
       db.voice.where('t').above(Date.now() - 8 * 86_400_000).toArray(),
     ]);
-    return goalState(events, samples, { commentGoal: settings.dailyCommentGoal, postGoal: settings.weeklyPostGoal }, Date.now(), platform);
-  }, [settings.dailyCommentGoal, settings.weeklyPostGoal, platform]);
+    return goalState(events, samples, goals, Date.now(), platform);
+  }, [goals.commentGoal, goals.postGoal, platform]);
 }
 
 /** A progress ring: progress towards a goal. */
@@ -34,8 +35,8 @@ function Line({ done, left, period }: { done: boolean; left: number; period: str
 }
 
 /** Compact strip for the popup: one ring for today's comments, one for this week's posts. */
-export function GoalStrip({ settings }: { settings: Settings }) {
-  const g = useGoals(settings);
+export function GoalStrip({ settings, platform }: { settings: Settings; platform: Platform }) {
+  const g = useGoals(settings, platform);
   if (!g) return null;
   return (
     <div className="flex items-center gap-3 rounded-[12px] border border-rule bg-surface px-3 py-2">
@@ -59,8 +60,8 @@ export function GoalStrip({ settings }: { settings: Settings }) {
 }
 
 /** Card for the dashboard: today's comments, this week's posts, the last 7 days, streak. */
-export function GoalCard({ settings }: { settings: Settings; platform?: Platform }) {
-  const g = useGoals(settings);
+export function GoalCard({ settings, platform }: { settings: Settings; platform: Platform }) {
+  const g = useGoals(settings, platform);
   if (!g) return null;
   const days = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
   return (

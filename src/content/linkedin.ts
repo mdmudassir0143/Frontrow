@@ -102,6 +102,16 @@ function headerLines(el: HTMLElement, body: Element | null): string[] {
   return out;
 }
 
+/** The small box holding both this button and a comment editor (within a few levels), or null.
+ *  A comment's own "Reply" link isn't next to an editor, so it doesn't count as sending a comment. */
+function nearEditor(btn: Element): Element | null {
+  let el: Element | null = btn.parentElement;
+  for (let i = 0; el && i < 6; i++, el = el.parentElement) {
+    if (el.querySelector('[contenteditable="true"]')) return el;
+  }
+  return null;
+}
+
 export const linkedin: Adapter = {
   platform: 'linkedin',
   findPosts,
@@ -179,8 +189,8 @@ export const linkedin: Adapter = {
     if (cls.includes('comments-comment-box__submit-button') || (btn.closest('form, .comments-comment-box, .comments-comment-texteditor') && /^(post|comment|reply)$/.test(label2))
       // New feed: the submit button is a plain "Comment" button with no aria-label
       // (the action-bar Comment button has aria-label="Comment" and shows the count).
-      || (postEl && !label && /^(post|comment|reply)$/.test(label2) && postEl.querySelector('[contenteditable="true"]'))) {
-      const box = btn.closest('form, .comments-comment-box, .comments-comment-texteditor') || postEl;
+      || (postEl && !label && /^(post|comment|reply)$/.test(label2) && nearEditor(btn))) {
+      const box = btn.closest('form, .comments-comment-box, .comments-comment-texteditor') || nearEditor(btn) || postEl;
       const editor = box?.querySelector<HTMLElement>('.ql-editor, [contenteditable="true"]');
       return { type: 'comment', postEl, text: txt(editor) };
     }

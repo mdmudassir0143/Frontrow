@@ -16,7 +16,7 @@ export interface GoalState {
 }
 
 export function goalState(
-  events: Pick<MemoryEvent, 't' | 'type' | 'platform'>[],
+  events: Pick<MemoryEvent, 't' | 'type' | 'platform' | 'text' | 'postId'>[],
   samples: Pick<VoiceSample, 't' | 'kind' | 'platform' | 'posted'>[],
   goals: { commentGoal: number; postGoal: number },
   now = Date.now(),
@@ -24,7 +24,14 @@ export function goalState(
 ): GoalState {
   const mine = (p?: Platform) => !platform || p === platform;
   const perDay = new Map<number, number>();
-  for (const e of events) if (e.type === 'comment' && mine(e.platform)) perDay.set(dayStart(e.t), (perDay.get(dayStart(e.t)) ?? 0) + 1);
+  const seen = new Set<string>();
+  for (const e of events) {
+    if (e.type !== 'comment' || !mine(e.platform)) continue;
+    const key = e.text ? `${dayStart(e.t)}|${e.text.trim()}` : ''; // same text twice in a day = one comment
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    perDay.set(dayStart(e.t), (perDay.get(dayStart(e.t)) ?? 0) + 1);
+  }
   const today = dayStart(now);
   const goal = Math.max(1, goals.commentGoal);
   const hit = (d: number) => (perDay.get(d) ?? 0) >= goal;
@@ -40,3 +47,6 @@ export function goalState(
     week: Array.from({ length: 7 }, (_, i) => { const d = today - (6 - i) * DAY; return { day: d, count: perDay.get(d) ?? 0, hit: hit(d) }; }),
   };
 }
+
+export const goalsFor = (s: { dailyCommentGoal: number; weeklyPostGoal: number; xDailyCommentGoal: number; xWeeklyPostGoal: number }, p: Platform) =>
+  p === 'x' ? { commentGoal: s.xDailyCommentGoal, postGoal: s.xWeeklyPostGoal } : { commentGoal: s.dailyCommentGoal, postGoal: s.weeklyPostGoal };
