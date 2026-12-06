@@ -1,11 +1,14 @@
 import { getSettings, nicheList, saveSettings } from '@/lib/settings';
-import { ingestPosts, suggestComments, setPaused, postIdeas, customPost, prefetchHot, rewriteComment, rescoreAll, noteActivity, exportMemory, idleFor, todayKey } from '@/lib/engine';
+import { ingestPosts, suggestComments, setPaused, postIdeas, customPost, prefetchHot, rewriteComment, rescoreAll, noteActivity, exportMemory, idleFor, todayKey, importProfile } from '@/lib/engine';
 import { recordEvent, addVoiceSamples, consolidate, refreshStyleCard } from '@/lib/memory';
 import { aiStatus, warmUp, aiBusy } from '@/lib/ai';
 import { getTrends } from '@/lib/trends';
 import { db, kvGet, kvSet } from '@/lib/db';
 import { recordOutcome } from '@/lib/results';
 import { backupNow as runBackup } from '@/lib/backup';
+import { bestTime, MIN_SAMPLES } from '@/lib/besttime';
+import { reminderDue, reminderText } from '@/lib/reminders';
+import { dayStart } from '@/lib/goals';
 import { STREAM_PORT, type Request, type StreamMessage, type StreamRequest } from '@/lib/messages';
 
 const DASHBOARD = '/dashboard.html';
@@ -76,6 +79,7 @@ async function handle(msg: Request): Promise<unknown> {
     case 'ai:warm': return { model: await warmIfIdle() };
     case 'theme:set': await saveSettings({ theme: msg.theme }); return { ok: true };
     case 'backup:now': return { file: await backupNow() };
+    case 'profile:import': return importProfile(msg.profile);
     case 'memory:relearn': {
       const r = await consolidate(await getSettings(), { force: true });
       await rescoreAll();
@@ -127,6 +131,27 @@ async function idleMs() {
   const { lastActivity = 0 } = await browser.storage.session.get('lastActivity').catch(() => ({} as any));
   return Math.min(idleFor(), Date.now() - (lastActivity || 0));
 }
+// Best-time reminders: checked every 5 minutes; at most one per network per day.
+async function maybeRemind() {
+  const s = await getSettings();
+  if (!s.reminders || s.paused || !s.onboarded) return;
+  const sent = await kvGet<Record<string, string>>('reminderSent', {});
+  const today = new Date();
+  const ideas = (await db.suggestions.get(`ideas:${todayKey()}`))?.ideas ?? [];
+  for (const platform of ['linkedin', 'x'] as const) {
+    const posts = await db.posts.where('platform').equals(platform).toArray();
+    const bt = bestTime(posts, platform);
+    if (bt.samples < MIN_SAMPLES || !bt.best.length) continue; // not enough data yet
+    const postedToday = (await db.voice.where('t').above(dayStart(Date.now())).toArray()).some((v) => v.kind === 'post' && v.platform === platform);
+    const cell = reminderDue(bt.best, today, { lastSentDay: sent[platform], postedToday });
+    if (!cell) continue;
+    const { title, message } = reminderText(platform, cell, ideas.find((i) => i.platform === platform)?.hook);
+    await browser.notifications.create(`frontrow-remind-${platform}`, { type: 'basic', iconUrl: browser.runtime.getURL('/icon/128.png' as any), title, message, priority: 0 });
+    sent[platform] = today.toDateString();
+    await kvSet('reminderSent', sent);
+  }
+}
+
 async function maybeWriteIdeas() {
   if (ideasRunning || aiBusy()) return;
   const idle = await idleMs();
@@ -156,6 +181,11 @@ export default defineBackground(() => {
       .then((data) => sendResponse({ ok: true, data }))
       .catch((e: any) => sendResponse({ ok: false, error: e?.message || String(e), help: e?.help, code: e?.code }));
     return true; // async response
+  });
+
+  // Clicking a reminder opens today's ideas.
+  browser.notifications.onClicked.addListener((id) => {
+    if (id.startsWith('frontrow-remind-')) { openDashboard('today'); browser.notifications.clear(id); }
   });
 
   browser.runtime.onConnect.addListener((port) => {
@@ -195,7 +225,7 @@ export default defineBackground(() => {
 
   browser.alarms.onAlarm.addListener((a) => {
     if (a.name === 'daily') dailyJobs();
-    if (a.name === 'ideas') maybeWriteIdeas();
+    if (a.name === 'ideas') { maybeRemind().catch(() => {}); maybeWriteIdeas(); }
     if (a.name === 'build-check') checkForNewBuild();
   });
 });
