@@ -1,4 +1,4 @@
-import type { EventType, Platform, PostComment, ScrapedPost, Settings } from '@/lib/types';
+import type { EventType, OwnProfile, Platform, PostComment, ScrapedPost, Settings } from '@/lib/types';
 import type { CommentThread } from '@/lib/results';
 
 export interface ClickSignal {
@@ -26,6 +26,8 @@ export interface Adapter {
   commentThreads(el: HTMLElement): CommentThread[];
   /** Open the post's comment/reply box (as if you clicked Comment/Reply) and return the editor. */
   openEditor(el: HTMLElement): Promise<HTMLElement | null>;
+  /** On your own profile page: name, headline/bio, about and recent posts. Null on any other page. */
+  ownProfile?(): OwnProfile | null;
   /** Your own handle, if the site shows it (used only to recognise your own posts). */
   ownHandle?(): string | null;
   /** On a single-post page, the post being viewed. */

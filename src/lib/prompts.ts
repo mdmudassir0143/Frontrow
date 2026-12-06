@@ -379,3 +379,20 @@ export function styleCardPrompt({ profile, rules, liked, disliked, habits, sampl
 Return JSON: {"card":"..."}`,
   };
 }
+
+/** Suggest Frontrow settings from the person's own profile. */
+export function profileSetupPrompt(p: { platform: 'linkedin' | 'x'; name: string; headline: string; about: string; posts: string[] }) {
+  return {
+    system: 'You set up a writing assistant for ONE person from their own social media profile. Only use what the profile says. Reply with JSON only.',
+    prompt: `${p.platform === 'x' ? 'X' : 'LinkedIn'} profile
+Name: ${p.name}
+Headline / bio: ${truncate(p.headline, 300)}
+${p.about ? `About: ${truncate(p.about, 1200)}\n` : ''}${p.posts.length ? `Recent posts:\n${p.posts.slice(0, 4).map((t) => `- ${truncate(t, 300)}`).join('\n')}\n` : ''}
+Fill in:
+- niche: 3-6 topics they post about, comma separated, short (e.g. "developer tools, open source, Rust")
+- audience: who they want to reach, one short phrase
+- goals: what they seem to want from posting, one short phrase
+- tone: how they write, 3-5 words
+Return JSON: {"niche":"...","audience":"...","goals":"...","tone":"..."}`,
+  };
+}

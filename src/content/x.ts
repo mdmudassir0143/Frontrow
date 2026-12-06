@@ -67,6 +67,18 @@ export const x: Adapter = {
     el.querySelector<HTMLElement>(SEL.reply)?.click();
     return waitFor(() => document.querySelector<HTMLElement>('[role="dialog"] [data-testid="tweetTextarea_0"][contenteditable="true"], [role="dialog"] [data-testid="tweetTextarea_0"] [contenteditable="true"]'), 4000);
   },
+  ownProfile() {
+    const me = x.ownHandle?.()?.toLowerCase();
+    const page = location.pathname.split('/')[1]?.toLowerCase();
+    if (!me || page !== me || location.pathname.split('/').length > 3) return null; // your profile's main tab only
+    const name = txt(document.querySelector('[data-testid="UserName"] span'));
+    const bio = txt(document.querySelector('[data-testid="UserDescription"]'));
+    const posts = [...document.querySelectorAll<HTMLElement>(SEL.post)]
+      .filter((a) => (statusLink(a)?.getAttribute('href') || '').split('/')[1]?.toLowerCase() === me)
+      .map((a) => txt(a.querySelector(SEL.text))).filter((t) => t.length >= 30).slice(0, 6);
+    if (!name) return null;
+    return { platform: 'x' as const, url: location.href.split('?')[0], handle: me, name, headline: bio, about: '', posts };
+  },
   ownHandle() {
     const txt = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]')?.textContent || '';
     return txt.match(/@([A-Za-z0-9_]{1,15})/)?.[1] ?? null;

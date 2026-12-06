@@ -1,16 +1,16 @@
 // The app's core operations, shared by the background worker and the dashboard.
 import { db, kvGet, kvSet, type WeightMap } from './db';
-import { getSettings, nicheList, linkedinSlug, xHandle } from './settings';
+import { DEFAULT_SETTINGS, getSettings, nicheList, linkedinSlug, saveSettings, xHandle } from './settings';
 import { dropEchoes, dropNewClaims, dropUnknownCodes, lightFix, meaningKept, extractTopics, hashText, humanizeComment, jaccard, scrubCliches, tokenize } from './text';
 import { scorePost } from './scoring';
 import { aiBusy, completeJSON, partialItems } from './ai';
-import { commentAngles, commentPrompt, customPostPrompt, ideasPrompt, rewritePrompt, type RewriteAction } from './prompts';
+import { commentAngles, commentPrompt, customPostPrompt, ideasPrompt, profileSetupPrompt, rewritePrompt, type RewriteAction } from './prompts';
 import { EMPTY_FEEDBACK, addVoiceSamples, getVoice, recordEvent, retrieveExamples } from './memory';
 import { getTrends } from './trends';
 import { whatWorksLine, type MyComment } from './results';
 import { parseTone, toneFromText, tonePrompt, type Tone, type ToneRead } from './tone';
 import { claimQuery, findSources, judgeClaim, looksFactual, type FactCheck } from './factcheck';
-import type { Draft, DraftFeedback, HumanComment, PostIdea, ScrapedPost, Settings, StoredPost } from './types';
+import type { Draft, DraftFeedback, HumanComment, OwnProfile, PostIdea, ProfileSuggestion, ScrapedPost, Settings, StoredPost } from './types';
 
 export interface ScoreResult { score: number; reasons: string[]; hot: boolean; mine: boolean; /** You've commented on it: the page reports how your comment is doing. */ commented?: boolean }
 
@@ -466,6 +466,42 @@ export async function customPost(req: CustomPostRequest, onPartial?: (posts: Dra
   const history = await kvGet<CustomPostResult[]>('customPosts', []);
   await kvSet('customPosts', [result, ...history].slice(0, 12));
   return result;
+}
+
+// ---------- Set up from your own profile ----------
+
+/**
+ * You opened your own profile and asked Frontrow to learn from it: keep your posts as voice samples,
+ * suggest niche/audience/goals/tone, fill the fields that are empty, and keep the rest as suggestions.
+ */
+export async function importProfile(p: OwnProfile): Promise<{ added: number; filled: string[]; suggested: string[] }> {
+  const s = await getSettings();
+  const added = await addVoiceSamples(p.posts.map((text) => ({ platform: p.platform, kind: 'post' as const, text, source: p.url })));
+  let ai: { niche?: string; audience?: string; goals?: string; tone?: string } = {};
+  try {
+    const { data } = await completeJSON(s, { ...profileSetupPrompt(p), purpose: 'fast', maxTokens: 200, temperature: 0.2 });
+    const clean = (v: unknown, max: number) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max) || undefined;
+    ai = { niche: clean(data?.niche, 160), audience: clean(data?.audience, 120), goals: clean(data?.goals, 120), tone: clean(data?.tone, 60) };
+  } catch { /* no model: still save posts and identity */ }
+  const firstName = p.name.split(/\s+/)[0];
+  const suggestion: ProfileSuggestion = {
+    platform: p.platform, t: Date.now(), name: firstName, ...ai,
+    ...(p.platform === 'linkedin' ? { linkedinUrl: p.url } : { xHandle: p.handle ? `@${p.handle}` : undefined }),
+  };
+  // Fill what's empty (tone counts as empty while it's still the default); never overwrite your own text.
+  const patch: Record<string, string> = {}; // (this file has its own "Partial" type)
+  const filled: string[] = [], suggested: string[] = [];
+  for (const k of ['name', 'niche', 'audience', 'goals', 'tone', 'linkedinUrl', 'xHandle'] as const) {
+    const v = suggestion[k];
+    if (!v) continue;
+    const cur = String(s[k] ?? '').trim();
+    if (!cur || (k === "tone" && cur === DEFAULT_SETTINGS.tone)) { patch[k] = v; filled.push(k); }
+    else if (cur.toLowerCase() !== v.toLowerCase()) suggested.push(k);
+  }
+  if (Object.keys(patch).length) await saveSettings(patch as Record<string, string> as any);
+  await kvSet('profileSuggestion', suggestion);
+  if (filled.length) await rescoreAll();
+  return { added, filled, suggested };
 }
 
 // ---------- Memory export / import / forget ----------

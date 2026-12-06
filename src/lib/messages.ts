@@ -1,5 +1,5 @@
 // Messages between content scripts and the background worker.
-import type { Draft, MemoryEvent, Platform, PostIdea, ScrapedPost, Settings } from './types';
+import type { Draft, MemoryEvent, OwnProfile, Platform, PostIdea, ScrapedPost, Settings } from './types';
 import type { CustomPostRequest, CustomPostResult, RewriteRequest, ScoreResult } from './engine';
 import type { AIStatus } from './ai';
 import type { FactCheck } from './factcheck';
@@ -23,7 +23,8 @@ export type Request =
   | { type: 'health:report'; platform: Platform; ok: boolean; path: string }
   | { type: 'backup:now' }
   | { type: 'outcome:seen'; postId: string; threads: CommentThread[] }
-  | { type: 'memory:relearn' };
+  | { type: 'memory:relearn' }
+  | { type: 'profile:import'; profile: OwnProfile };
 
 export interface ResponseMap {
   'posts:seen': Record<string, ScoreResult>;
@@ -44,6 +45,7 @@ export interface ResponseMap {
   'backup:now': { file: string };
   'outcome:seen': { updated: number };
   'memory:relearn': { voiceError?: string };
+  'profile:import': { added: number; filled: string[]; suggested: string[] };
 }
 
 export type Reply<T extends Request['type']> = { ok: true; data: ResponseMap[T] } | { ok: false; error: string; help?: string; code?: string };

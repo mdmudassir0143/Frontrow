@@ -237,7 +237,8 @@ export function Panel({ learnFromPage }: { learnFromPage: () => Promise<{ added:
       <ClickShield />
 
       <AnimatePresence>
-        {st.ownPage && !st.paused && <LearnPill count={st.ownPostsOnPage} learn={learnFromPage} />}
+        {st.ownProfile && !st.paused && <ProfilePill />}
+        {!st.ownProfile && st.ownPage && !st.paused && <LearnPill count={st.ownPostsOnPage} learn={learnFromPage} />}
         {st.paused && (
           <motion.div className="fr-pill fr-pill--muted" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
             <Pause size={13} /> Frontrow memory paused
@@ -587,6 +588,45 @@ function ClickShield() {
   }, []);
   if (!rect) return null;
   return <div aria-hidden style={{ position: 'fixed', zIndex: 2147483002, ...rect }} onClick={(e) => e.stopPropagation()} />;
+}
+
+/** On your own profile: learn your niche, audience, tone and voice from it, in one click. */
+function ProfilePill() {
+  const st = useContentState();
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const label: Record<string, string> = { name: 'name', niche: 'niche', audience: 'audience', goals: 'goals', tone: 'tone', linkedinUrl: 'LinkedIn link', xHandle: 'X handle' };
+  return (
+    <motion.button
+      className="fr-pill"
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: 12 }}
+      disabled={busy}
+      onClick={async () => {
+        const p = getState().ownProfile;
+        if (!p || busy) return;
+        setBusy(true);
+        setMsg('Reading your profile\u2026');
+        try {
+          const r = await send({ type: 'profile:import', profile: p });
+          const parts = [
+            r.added ? `saved ${r.added} post${r.added === 1 ? '' : 's'} for your voice` : '',
+            r.filled.length ? `filled ${r.filled.map((k) => label[k]).join(', ')}` : '',
+            r.suggested.length ? `${r.suggested.length} suggestion${r.suggested.length === 1 ? '' : 's'} in Settings` : '',
+          ].filter(Boolean);
+          setMsg(parts.length ? `Done: ${parts.join(' \u00b7 ')}` : 'Nothing new to learn here');
+        } catch (e: any) {
+          setMsg(e.message);
+        }
+        setBusy(false);
+        setTimeout(() => setMsg(null), 5000);
+      }}
+    >
+      <BookOpenText size={14} />
+      {msg ?? <>Set up Frontrow from my profile{st.ownProfile?.posts.length ? <span className="fr-pill-n">{st.ownProfile.posts.length}</span> : null}</>}
+    </motion.button>
+  );
 }
 
 function LearnPill({ count, learn }: { count: number; learn: () => Promise<{ added: number }> }) {

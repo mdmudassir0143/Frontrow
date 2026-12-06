@@ -1,6 +1,6 @@
 import type { Adapter, ClickSignal } from './adapter';
 import { parseCount, parseRelative, txt } from './adapter';
-import type { PostComment, ScrapedPost } from '@/lib/types';
+import type { OwnProfile, PostComment, ScrapedPost } from '@/lib/types';
 import type { CommentThread } from '@/lib/results';
 import { linkedinSlug } from '@/lib/identity';
 import { waitFor } from './insert';
@@ -192,6 +192,22 @@ export const linkedin: Adapter = {
     if (/^repost/.test(label) || /^repost$/.test(label2)) return { type: 'repost', postEl };
     if (/^save\b/.test(label) || /^save$/.test(label2)) return { type: 'save', postEl };
     return null;
+  },
+
+  ownProfile(): OwnProfile | null {
+    if (!/^\/in\/[^/]+\/?$/.test(location.pathname)) return null;
+    const sections = [...document.querySelectorAll('main section')];
+    const titled = (t: string) => sections.find((s) => txt(s.querySelector('h2')) === t);
+    // Only your own profile has the "Analytics: Private to you" section.
+    if (!/private to you/i.test(txt(titled('Analytics')))) return null;
+    const top = sections.find((s) => s.querySelector('h2') && s.querySelector('p') && !['About', 'Activity', 'Analytics', 'Featured'].includes(txt(s.querySelector('h2'))));
+    const name = txt(top?.querySelector('h2'));
+    const headline = [...(top?.querySelectorAll('p') || [])].map((x) => txt(x)).find((t) => t.length >= 15 && t !== name) || '';
+    const about = bodyText(titled('About')?.querySelector('[data-testid="expandable-text-box"]') ?? null);
+    const posts = [...new Set([...(titled('Activity')?.querySelectorAll('[data-testid="expandable-text-box"]') || [])].map((b) => bodyText(b)))]
+      .filter((t) => t.length >= 40).slice(0, 6);
+    if (!name) return null;
+    return { platform: 'linkedin', url: location.href.split('?')[0], name, headline, about, posts };
   },
 
   commentThreads(el) {

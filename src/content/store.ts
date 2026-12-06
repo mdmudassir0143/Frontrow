@@ -1,6 +1,6 @@
 // Tiny store shared by the page scanner and the React panel.
 import { useSyncExternalStore } from 'react';
-import type { Platform, ScrapedPost } from '@/lib/types';
+import type { OwnProfile, Platform, ScrapedPost } from '@/lib/types';
 
 export interface PanelPost {
   id: string;
@@ -31,11 +31,13 @@ export interface ContentState {
   ownText: string | null;
   /** Light/dark choice; 'auto' follows the site's own theme. */
   theme: 'auto' | 'light' | 'dark';
+  /** Set when you're on your own profile page (for "Set up Frontrow from my profile"). */
+  ownProfile: OwnProfile | null;
 }
 
 let state: ContentState = {
   panelOpen: false, post: null, ownPage: false, ownPostsOnPage: 0, paused: false, onboarded: true,
-  editor: null, ready: {}, prepared: {}, ownText: null, theme: 'auto',
+  editor: null, ready: {}, prepared: {}, ownText: null, theme: 'auto', ownProfile: null,
 };
 const listeners = new Set<() => void>();
 

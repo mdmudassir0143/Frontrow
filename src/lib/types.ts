@@ -23,6 +23,12 @@ export interface ScrapedPost {
 
 export interface PostComment { author: string; text: string; likes: number }
 
+/** What your own profile page shows (read only when you open it). */
+export interface OwnProfile { platform: Platform; url: string; handle?: string; name: string; headline: string; about: string; posts: string[] }
+
+/** Settings Frontrow suggests from your profile; empty fields are filled, the rest you can apply in Settings. */
+export interface ProfileSuggestion { platform: Platform; t: number; name?: string; niche?: string; audience?: string; goals?: string; tone?: string; linkedinUrl?: string; xHandle?: string }
+
 /** A comment by someone else that got likes: a reference for how real people write here. */
 export interface HumanComment { id: string; platform: Platform; text: string; likes: number; topics: string[]; t: number }
 
@@ -178,4 +184,9 @@ export interface Settings {
   factCheck: boolean;
   /** Save a copy of your memory to Downloads/Frontrow backups once a week. */
   weeklyBackup: boolean;
+  /** Comments to post per day, and posts per week (goal + streak). */
+  dailyCommentGoal: number;
+  weeklyPostGoal: number;
+  /** A notification during your best posting window, at most once a day per network. */
+  reminders: boolean;
 }

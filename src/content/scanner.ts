@@ -201,6 +201,9 @@ export function startScanner(adapter: Adapter, settings: Settings) {
       } catch { /* extension reloaded; ignore */ }
     }
     document.documentElement.setAttribute('data-frontrow-posts', String(tracked.size));
+    const prof = adapter.ownProfile?.() ?? null;
+    const cur = getState().ownProfile;
+    if ((prof?.url ?? null) !== (cur?.url ?? null) || (prof && cur && prof.posts.length !== cur.posts.length)) setState({ ownProfile: prof });
     reportOutcomes();
     const focused = adapter.focusedPost();
     if (focused && autoPath !== location.pathname) {
