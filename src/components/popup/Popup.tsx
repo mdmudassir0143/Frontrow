@@ -10,6 +10,7 @@ import type { Draft, Platform, PostIdea, StoredPost } from '@/lib/types';
 import { Logo } from '@/components/Logo';
 import { Composer } from '@/components/Composer';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { GoalStrip } from '@/components/Goals';
 import { DraftActions } from '@/components/DraftActions';
 import { PlatformMark, Toggle, cx } from '@/components/dashboard/ui';
 import { useSettings, timeAgo } from '@/components/dashboard/hooks';
@@ -149,6 +150,7 @@ export function Popup() {
                 <ArrowUpRight size={14} className="transition-transform group-hover:-translate-y-px group-hover:translate-x-px" />
               </button>
             )}
+            {settings.onboarded && <GoalStrip settings={settings} />}
             {broken && (
               <div role="alert" className="rounded-[12px] border border-err/40 bg-err-soft/40 px-3.5 py-3 text-[12.5px] leading-relaxed">
                 <div className="font-medium text-err">Frontrow can't read posts on {SITES[tab].label} right now</div>

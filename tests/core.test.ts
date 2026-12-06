@@ -444,3 +444,36 @@ describe('weekly backup', () => {
     expect(await kvGet('lastBackup', 0)).toBe(new Date('2026-12-06T10:00:00Z').getTime());
   });
 });
+
+describe('goals and streak', () => {
+  it('counts today, the week and the streak', async () => {
+    const { goalState } = await import('@/lib/goals');
+    const now = new Date(2026, 11, 10, 15, 0).getTime(); // a Thursday afternoon
+    const day = (n: number, h = 12) => new Date(2026, 11, 10 - n, h).getTime();
+    const ev = (n: number, k: number) => Array.from({ length: k }, () => ({ t: day(n), type: 'comment' as const, platform: 'linkedin' as const }));
+    const events = [...ev(0, 2), ...ev(1, 5), ...ev(2, 6), ...ev(3, 5), ...ev(4, 1), ...ev(5, 7)];
+    const samples = [{ t: day(1), kind: 'post' as const, platform: 'linkedin' as const }, { t: day(5), kind: 'post' as const, platform: 'x' as const }];
+    const g = goalState(events, samples, { commentGoal: 5, postGoal: 2 }, now);
+    expect(g.commentsToday).toBe(2);
+    expect(g.streak).toBe(3);          // yesterday, 2 and 3 days ago; today is still in progress; 4 days ago broke it
+    expect(g.postsThisWeek).toBe(1);    // week starts Monday: the post 5 days ago (Saturday) was last week
+    // Last 7 days, oldest first: 6 days ago (0), 5 (7), 4 (1), 3 (5), 2 (6), yesterday (5), today (2).
+    expect(g.week.map((d) => d.count)).toEqual([0, 7, 1, 5, 6, 5, 2]);
+    expect(g.week.map((d) => d.hit)).toEqual([false, true, false, true, true, true, false]);
+    // Per network: only LinkedIn comments count when filtering to LinkedIn; the X post isn't in this week.
+    expect(goalState(events, samples, { commentGoal: 5, postGoal: 2 }, now, 'x').commentsToday).toBe(0);
+  });
+});
+
+describe('best-time reminders', () => {
+  it('fires once, in the first hour of a best window, unless you already posted', async () => {
+    const { reminderDue } = await import('@/lib/reminders');
+    const best = [{ day: 1, block: 3, n: 5, lift: 2.4 }]; // Tuesday 9am-12pm
+    const tue = (h: number, m = 0) => new Date(2026, 11, 8, h, m); // 8 Dec 2026 is a Tuesday
+    expect(reminderDue(best, tue(9, 10), { postedToday: false })).toMatchObject({ day: 1, block: 3 });
+    expect(reminderDue(best, tue(10, 30), { postedToday: false })).toBeNull();  // window started over an hour ago
+    expect(reminderDue(best, tue(8, 50), { postedToday: false })).toBeNull();   // not yet
+    expect(reminderDue(best, tue(9, 10), { postedToday: true })).toBeNull();    // already posted
+    expect(reminderDue(best, tue(9, 10), { postedToday: false, lastSentDay: tue(9).toDateString() })).toBeNull(); // already reminded
+  });
+});

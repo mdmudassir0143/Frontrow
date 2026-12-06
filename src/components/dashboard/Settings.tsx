@@ -1,13 +1,15 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { AIStatus } from '@/lib/ai';
-import type { Settings } from '@/lib/types';
+import type { ProfileSuggestion, Settings } from '@/lib/types';
 import { rescoreAll } from '@/lib/engine';
 import { AIBanner } from './AIBanner';
 import { Button, Field, SectionHead, inputCls, useToast, cx, Code, Toggle } from './ui';
 import { useTheme } from '@/lib/theme';
 import { useKV } from './hooks';
 import { send } from '@/lib/messages';
+
+const TIP_LABEL: Record<string, string> = { name: 'Name', niche: 'Niche', audience: 'Audience', goals: 'Goal', tone: 'Tone', linkedinUrl: 'LinkedIn profile', xHandle: 'X handle' };
 
 export function SettingsView({ settings, save, status, refreshStatus }: {
   settings: Settings; save: (p: Partial<Settings>) => Promise<Settings>; status: AIStatus | null; refreshStatus: () => void;
@@ -17,6 +19,12 @@ export function SettingsView({ settings, save, status, refreshStatus }: {
   const [, themePref, , setThemePref] = useTheme(settings.theme);
   const detectedX = useKV<string>('detectedXHandle', '');
   const lastBackup = useKV<number>('lastBackup', 0);
+  const sugg = useKV<ProfileSuggestion | null>('profileSuggestion', null);
+  const profileTips = sugg
+    ? (['name', 'niche', 'audience', 'goals', 'tone', 'linkedinUrl', 'xHandle'] as const)
+      .filter((k) => sugg[k] && String(d[k] ?? '').trim().toLowerCase() !== String(sugg[k]).toLowerCase())
+      .map((k) => [k, sugg[k]!] as const)
+    : [];
   const toast = useToast();
   useEffect(() => setD(settings), [JSON.stringify(settings)]);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setD((x) => ({ ...x, [k]: v }));
@@ -48,6 +56,20 @@ export function SettingsView({ settings, save, status, refreshStatus }: {
         title="Settings"
         aside={<Button variant="ember" busy={saving} disabled={!dirty} onClick={onSave}>Save changes</Button>}
       />
+
+      {profileTips.length > 0 && (
+        <Group title={`Suggested from your ${sugg!.platform === 'x' ? 'X' : 'LinkedIn'} profile`} desc="Frontrow filled the empty fields already. These differ from what you wrote, so they're only suggestions.">
+          <ul className="grid gap-2">
+            {profileTips.map(([k, v]) => (
+              <li key={k} className="flex items-center justify-between gap-4 rounded-xl border border-rule bg-surface px-4 py-3">
+                <span className="min-w-0 text-[13.5px]"><span className="text-ink-3">{TIP_LABEL[k]}:</span> {v}</span>
+                <Button onClick={() => set(k, v as any)}>Use</Button>
+              </li>
+            ))}
+          </ul>
+          <p className="text-[12.5px] text-ink-3">Click Use, then Save changes.</p>
+        </Group>
+      )}
 
       <Group title="About you" desc="Used in every prompt so drafts sound like you and target the right people.">
         <div className="grid gap-5 sm:grid-cols-2">
@@ -147,6 +169,24 @@ export function SettingsView({ settings, save, status, refreshStatus }: {
             </Field>
           ))}
         </div>
+      </Group>
+
+      <Group title="Goals and reminders" desc="Small daily targets keep you visible. The streak counts days in a row you hit the comment goal.">
+        <div className="grid gap-5 sm:grid-cols-2">
+          <Field label={`Comments per day: ${d.dailyCommentGoal}`}>
+            <input type="range" min={1} max={20} value={d.dailyCommentGoal} onChange={(e) => set('dailyCommentGoal', +e.target.value)} className="accent-[var(--color-ember)]" />
+          </Field>
+          <Field label={`Posts per week: ${d.weeklyPostGoal}`}>
+            <input type="range" min={1} max={14} value={d.weeklyPostGoal} onChange={(e) => set('weeklyPostGoal', +e.target.value)} className="accent-[var(--color-ember)]" />
+          </Field>
+        </div>
+        <label className="flex items-center justify-between gap-6">
+          <span>
+            <span className="block text-[14px] font-medium">Best-time reminders</span>
+            <span className="block text-[13px] text-ink-3">A notification when your best posting window starts, with one of today's ideas. At most once a day per network, and only if you haven't posted there yet. Starts once Frontrow has learned your best times (about 20 posts seen).</span>
+          </span>
+          <Toggle checked={d.reminders} onChange={(v) => set('reminders', v)} label="Best-time reminders" />
+        </label>
       </Group>
 
       <Group title="Appearance" desc="Light or dark, for the dashboard, popup and the panel on LinkedIn and X.">

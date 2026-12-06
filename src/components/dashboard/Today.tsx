@@ -13,6 +13,7 @@ import { useKV, usePlatform, type Route } from './hooks';
 import { Metrics } from './Metrics';
 import { BestTime } from './BestTime';
 import { Results } from './Results';
+import { GoalCard } from '@/components/Goals';
 import { Composer } from '@/components/Composer';
 
 const DAY = 86_400_000;
@@ -70,7 +71,8 @@ export function Today({ settings, status, go }: { settings: Settings; status: AI
         </motion.h1>
 
         <div className="mt-8 max-w-[860px]"><Composer platform={platform} aiOk={!!status?.ok} /></div>
-        <div className="mt-10"><Metrics platform={platform} settings={settings} /></div>
+        <div className="mt-8"><GoalCard settings={settings} platform={platform} /></div>
+        <div className="mt-6"><Metrics platform={platform} settings={settings} /></div>
         <div className="mt-4"><BestTime platform={platform} /></div>
       </header>
 

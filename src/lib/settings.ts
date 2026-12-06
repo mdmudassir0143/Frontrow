@@ -35,6 +35,9 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: 'auto',
   factCheck: true,
   weeklyBackup: true,
+  dailyCommentGoal: 5,
+  weeklyPostGoal: 2,
+  reminders: true,
 };
 
 export async function getSettings(): Promise<Settings> {
