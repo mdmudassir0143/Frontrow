@@ -106,8 +106,9 @@ export const x: Adapter = {
     if (!m) return null;
     const text = txt(el.querySelector(SEL.text));
     if (text.length < 10) return null;
-    // Ads: no timestamp, X's ad-tracking marker, or an "Ad"/"Promoted" label.
-    if (!el.querySelector('time') || el.closest('[data-testid="cellInnerDiv"]')?.querySelector('[data-testid="placementTracking"]')) return null;
+    // Ads: no timestamp (every real post has one), or an "Ad"/"Promoted" label.
+    // (Not "placementTracking": X also uses it around videos, which would hide real posts.)
+    if (!el.querySelector('time')) return null;
     if ([...el.querySelectorAll('span')].some((s) => /^(Ad|Promoted)$/.test(s.textContent?.trim() || ''))) return null;
     const nameBlock = el.querySelector(SEL.userName);
     const dt = el.querySelector('time')?.getAttribute('datetime');

@@ -30,6 +30,18 @@ function bodyOf(el: HTMLElement): Element | null {
   return [...el.querySelectorAll(SEL.text)].find((b) => !b.closest(COMMENT_NODE)) ?? null;
 }
 
+/** Text of a post/comment body without its own "… more" button. */
+function bodyText(box: Element | null): string {
+  let t = txt(box);
+  const more = txt(box?.querySelector('[data-testid="expandable-text-button"]'));
+  if (more && t.endsWith(more)) t = t.slice(0, -more.length);
+  return t.replace(/\u2026\s*(see\s*)?more$/i, '').replace(/\u2026$/, '').trim();
+}
+/** Comment author from its menu button: "View Riley Test\u2019s comment." (older: "View more options for ..."). */
+const commentAuthor = (n: Element) =>
+  n.querySelector('[aria-label$="\u2019s comment."], [aria-label^="View more options for "]')?.getAttribute('aria-label')
+    ?.match(/^View (?:more options for )?(.+?)\u2019s comment/)?.[1] || '';
+
 const isCommentBtn = (b: Element) => /^comment$/i.test((b.getAttribute('aria-label') || '').trim());
 
 /** Every post card currently in the page. */
@@ -97,7 +109,7 @@ export const linkedin: Adapter = {
 
   extract(el): ScrapedPost | null {
     const body = bodyOf(el);
-    let text = txt(body);
+    let text = bodyText(body);
     if (!text) {
       const blocks = [...el.querySelectorAll<HTMLElement>('span[dir="ltr"], div[dir="ltr"]')].map((b) => txt(b));
       text = blocks.sort((a, b) => b.length - a.length)[0] || '';
@@ -184,8 +196,8 @@ export const linkedin: Adapter = {
 
   commentThreads(el) {
     const out: CommentThread[] = [];
-    const authorOf = (n: Element) => n.querySelector('[aria-label^="View more options for "]')?.getAttribute('aria-label')?.match(/for (.+?)\u2019s comment/)?.[1] || '';
-    const textOf = (n: Element) => txt(n.querySelector('[data-testid="expandable-text-box"]')).replace(/\u2026\s*more$/i, '').trim();
+    const authorOf = commentAuthor;
+    const textOf = (n: Element) => bodyText(n.querySelector('[data-testid="expandable-text-box"]'));
     // Each top-level comment is a "replaceableComment" holding the comment itself and any expanded replies.
     for (const box of el.querySelectorAll<HTMLElement>('[componentkey^="replaceableComment_urn:li:comment:"]')) {
       if (box.parentElement?.closest('[componentkey^="replaceableComment_urn:li:comment:"]')) continue; // a reply, handled by its parent
@@ -213,9 +225,9 @@ export const linkedin: Adapter = {
     const out: PostComment[] = [];
     const nodes = el.querySelectorAll<HTMLElement>('[componentkey^="CommentComponentReference_urn:li:comment:"], article.comments-comment-entity, article.comments-comment-item');
     for (const n of nodes) {
-      const text = txt(n.querySelector('[data-testid="expandable-text-box"], .comments-comment-item__main-content, .update-components-text')).replace(/…\s*more$/i, '').trim();
+      const text = bodyText(n.querySelector('[data-testid="expandable-text-box"], .comments-comment-item__main-content, .update-components-text'));
       if (text.length < 8) continue;
-      const author = n.querySelector('[aria-label^="View more options for "]')?.getAttribute('aria-label')?.match(/for (.+?)’s comment/)?.[1]
+      const author = commentAuthor(n)
         || txt(n.querySelector('.comments-comment-meta__description-title, .comments-post-meta__name-text')).split('\n')[0] || '';
       const likesLine = [...n.querySelectorAll('p, span, button')].map((e) => txt(e)).find((t) => /^\d[\d,.]*[KkMm]?\s+reactions?$/i.test(t));
       out.push({ author, text: text.slice(0, 600), likes: parseCount(likesLine) });
