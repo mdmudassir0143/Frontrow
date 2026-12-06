@@ -1,0 +1,26 @@
+name: CI
+
+# Every push and pull request: typecheck, unit tests and an extension build.
+# (Live Ollama tests are skipped here; they need a local model.)
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Extension files must be plain ASCII (Chrome rejects some characters)
+        run: |
+          if grep -rlP '[^\x00-\x7F]' dist/chrome-mv3 --include='*.js'; then
+            echo "Non-ASCII found in built scripts"; exit 1
+          fi
