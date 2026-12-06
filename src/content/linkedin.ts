@@ -1,6 +1,7 @@
 import type { Adapter, ClickSignal } from './adapter';
 import { parseCount, parseRelative, txt } from './adapter';
 import type { PostComment, ScrapedPost } from '@/lib/types';
+import type { CommentThread } from '@/lib/results';
 import { linkedinSlug } from '@/lib/identity';
 import { waitFor } from './insert';
 
@@ -179,6 +180,26 @@ export const linkedin: Adapter = {
     if (/^repost/.test(label) || /^repost$/.test(label2)) return { type: 'repost', postEl };
     if (/^save\b/.test(label) || /^save$/.test(label2)) return { type: 'save', postEl };
     return null;
+  },
+
+  commentThreads(el) {
+    const out: CommentThread[] = [];
+    const authorOf = (n: Element) => n.querySelector('[aria-label^="View more options for "]')?.getAttribute('aria-label')?.match(/for (.+?)\u2019s comment/)?.[1] || '';
+    const textOf = (n: Element) => txt(n.querySelector('[data-testid="expandable-text-box"]')).replace(/\u2026\s*more$/i, '').trim();
+    // Each top-level comment is a "replaceableComment" holding the comment itself and any expanded replies.
+    for (const box of el.querySelectorAll<HTMLElement>('[componentkey^="replaceableComment_urn:li:comment:"]')) {
+      if (box.parentElement?.closest('[componentkey^="replaceableComment_urn:li:comment:"]')) continue; // a reply, handled by its parent
+      const refs = [...box.querySelectorAll('[componentkey^="CommentComponentReference_urn:li:comment:"]')];
+      const own = refs[0];
+      if (!own) continue;
+      const text = textOf(own);
+      if (text.length < 4) continue;
+      const likesLine = [...own.querySelectorAll('p, span, button')].map((e) => txt(e)).find((t) => /^\d[\d,.]*[KkMm]?\s+reactions?$/i.test(t));
+      const shown = [...box.querySelectorAll('button, span, a, p')].map((e) => txt(e)).find((t) => /^\d+\s+repl(y|ies)$/i.test(t));
+      const repliers = refs.slice(1).map(authorOf).filter(Boolean);
+      out.push({ author: authorOf(own), text, likes: parseCount(likesLine), replies: Math.max(parseCount(shown), repliers.length), repliers });
+    }
+    return out;
   },
 
   async openEditor(el) {

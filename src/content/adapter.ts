@@ -1,4 +1,5 @@
 import type { EventType, Platform, PostComment, ScrapedPost, Settings } from '@/lib/types';
+import type { CommentThread } from '@/lib/results';
 
 export interface ClickSignal {
   type: Extract<EventType, 'like' | 'comment' | 'repost' | 'save' | 'expand' | 'open'>;
@@ -21,6 +22,8 @@ export interface Adapter {
   badgeBefore?(el: HTMLElement): Element | null;
   /** Other people's comments currently visible on a post, most-liked first. */
   comments(el: HTMLElement): PostComment[];
+  /** Top-level comments with what's visible about their replies ("Did it work?"). */
+  commentThreads(el: HTMLElement): CommentThread[];
   /** Open the post's comment/reply box (as if you clicked Comment/Reply) and return the editor. */
   openEditor(el: HTMLElement): Promise<HTMLElement | null>;
   /** Your own handle, if the site shows it (used only to recognise your own posts). */

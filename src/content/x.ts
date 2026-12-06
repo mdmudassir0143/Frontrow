@@ -71,6 +71,30 @@ export const x: Adapter = {
     const txt = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]')?.textContent || '';
     return txt.match(/@([A-Za-z0-9_]{1,15})/)?.[1] ?? null;
   },
+  commentThreads(el) {
+    // Replies are only visible on the post's own page: every post below it is a reply in the conversation.
+    if (!/\/status\/\d+/.test(location.pathname)) return [];
+    const all = [...document.querySelectorAll<HTMLElement>(SEL.post)];
+    const i = all.indexOf(el);
+    if (i < 0) return [];
+    const handleOf = (a: HTMLElement) => (statusLink(a)?.getAttribute('href') || '').split('/')[1]?.toLowerCase() || '';
+    const rest = all.slice(i + 1);
+    return rest.map((a, k) => {
+      const handle = handleOf(a);
+      // People answering this reply: later posts that mention its author ("Replying to @handle").
+      const repliers = rest.slice(k + 1)
+        .filter((b) => handle && (txt(b).toLowerCase().includes(`@${handle}`)))
+        .map(handleOf).filter((h) => h && h !== handle);
+      return {
+        author: txt(a.querySelector(SEL.userName)?.querySelector('span')),
+        handle,
+        text: txt(a.querySelector(SEL.text)),
+        likes: countFrom(a.querySelector(SEL.like)),
+        replies: countFrom(a.querySelector(SEL.reply)),
+        repliers,
+      };
+    }).filter((c) => c.text.length >= 2);
+  },
   focusedPost() {
     return /\/status\/\d+/.test(location.pathname) ? replyContext(document.body) : null;
   },

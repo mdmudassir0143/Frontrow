@@ -7,10 +7,11 @@ import { aiBusy, completeJSON, partialItems } from './ai';
 import { commentAngles, commentPrompt, customPostPrompt, ideasPrompt, rewritePrompt, type RewriteAction } from './prompts';
 import { EMPTY_FEEDBACK, addVoiceSamples, getVoice, recordEvent, retrieveExamples } from './memory';
 import { getTrends } from './trends';
+import { whatWorksLine, type MyComment } from './results';
 import { claimQuery, findSources, judgeClaim, looksFactual, type FactCheck } from './factcheck';
 import type { Draft, DraftFeedback, HumanComment, PostIdea, ScrapedPost, Settings, StoredPost } from './types';
 
-export interface ScoreResult { score: number; reasons: string[]; hot: boolean; mine: boolean }
+export interface ScoreResult { score: number; reasons: string[]; hot: boolean; mine: boolean; /** You've commented on it: the page reports how your comment is doing. */ commented?: boolean }
 
 export function isMine(p: Pick<ScrapedPost, 'platform' | 'authorHandle'>, s: Settings): boolean {
   const h = p.authorHandle.toLowerCase();
@@ -62,7 +63,7 @@ export async function ingestPosts(scraped: ScrapedPost[]): Promise<Record<string
     row.score = mine ? 0 : score;
     row.reasons = reasons;
     rows.push(row);
-    out[p.id] = { score: row.score, reasons, hot: !mine && score >= s.hotThreshold, mine };
+    out[p.id] = { score: row.score, reasons, hot: !mine && score >= s.hotThreshold, mine, commented: !!row.commented };
     if (mine && !s.paused) mineSamples.push({ platform: p.platform, kind: 'post', text: p.text, source: p.url, t: p.postedAt ?? now });
   });
   if (!s.paused) {
@@ -173,11 +174,13 @@ export async function suggestComments(postId: string, { regenerate = false, post
   const entry: InFlight = { promise: null as any, listeners: new Set(onPartial ? [onPartial] : []), last: [], background, ctrl: new AbortController() };
   entry.promise = (async () => {
     const s = await getSettings();
-    const [voice, examples, humanExamples, feedback] = await Promise.all([
+    const [voice, examples, humanExamples, feedback, mine] = await Promise.all([
       getVoice(), retrieveExamples(s, post.text, 3), humanExamplesFor(post), kvGet<DraftFeedback>('draftFeedback', EMPTY_FEEDBACK),
+      kvGet<MyComment[]>('myComments', []),
     ]);
+    const whatWorks = whatWorksLine(mine.filter((c) => c.platform === post.platform));
     const { data, model } = await completeJSON<{ drafts: Draft[] }>(s, {
-      ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: base, feedback }),
+      ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: base, feedback, whatWorks }),
       // Always the comment model, also for draft-ahead: on a 16 GB Mac Ollama holds only one large
       // model, so drafting ahead with a different one would evict the model you're about to need.
       purpose: 'fast',

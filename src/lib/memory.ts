@@ -3,6 +3,7 @@ import { db, kvGet, kvSet, type WeightMap } from './db';
 import { extractTopics, textSimilarity, countEmoji, cosine, jaccard, tokenize, hashText } from './text';
 import { completeJSON, embed } from './ai';
 import { voiceProfilePrompt } from './prompts';
+import { rememberMyComment } from './results';
 import type { EditPair, MemoryEvent, Platform, Settings, VoiceProfile, VoiceSample, DraftFeedback } from './types';
 
 const DAY = 86_400_000;
@@ -74,6 +75,8 @@ async function learnFromFeedback(e: MemoryEvent) {
 async function learnFromOwnComment(event: MemoryEvent) {
   await addVoiceSamples([{ platform: event.platform ?? 'linkedin', kind: 'comment', text: event.text!, source: event.url || '' }]);
   const copies = await db.events.where('t').above(Date.now() - 2 * 3_600_000).filter((e) => (e.type === 'copy' || e.type === 'insert') && !!e.text).toArray();
+  // "Did it work?": remember the comment and which draft style it came from.
+  await rememberMyComment(event, event.postId ? await db.posts.get(event.postId) : undefined, copies).catch(() => {});
   let best: MemoryEvent | null = null, bestSim = 0;
   for (const c of copies) {
     const sim = textSimilarity(c.text, event.text);

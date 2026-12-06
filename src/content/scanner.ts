@@ -201,6 +201,7 @@ export function startScanner(adapter: Adapter, settings: Settings) {
       } catch { /* extension reloaded; ignore */ }
     }
     document.documentElement.setAttribute('data-frontrow-posts', String(tracked.size));
+    reportOutcomes();
     const focused = adapter.focusedPost();
     if (focused && autoPath !== location.pathname) {
       autoPath = location.pathname;
@@ -208,6 +209,19 @@ export function startScanner(adapter: Adapter, settings: Settings) {
     }
     if (getState().ownPage) {
       setState({ ownPostsOnPage: [...tracked.values()].filter((t) => t.el.isConnected && isOwnCandidate(t)).length });
+    }
+  }
+
+  // ----- "Did it work?": on posts you commented on, report how your comment is doing -----
+  const outcomeSentAt = new Map<string, number>();
+  function reportOutcomes() {
+    for (const t of tracked.values()) {
+      if (!t.result?.commented || !t.el.isConnected) continue;
+      if (Date.now() - (outcomeSentAt.get(t.post.id) ?? 0) < 60_000) continue;
+      const threads = adapter.commentThreads(t.el);
+      if (!threads.length) continue; // comments not open on the page: nothing to read
+      outcomeSentAt.set(t.post.id, Date.now());
+      send({ type: 'outcome:seen', postId: t.post.id, threads }).catch(() => {});
     }
   }
 

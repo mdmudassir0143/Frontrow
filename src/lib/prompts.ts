@@ -84,8 +84,10 @@ const ANGLE_GUIDE: Record<string, string> = {
  * Comment prompt. The system message holds everything that is the same for every post (rules,
  * the person, the tone example) so Ollama can reuse it from cache; the post comes last.
  */
-export function commentPrompt({ settings, voice, examples, post, humanExamples, mode = 'quick', already = [], feedback }: {
+export function commentPrompt({ settings, voice, examples, post, humanExamples, mode = 'quick', already = [], feedback, whatWorks }: {
   settings: Settings; voice?: Voice; examples?: Example[]; feedback?: DraftFeedback;
+  /** From "Did it work?": which reply styles get them likes and author replies. */
+  whatWorks?: string;
   post: Pick<StoredPost, 'platform' | 'author' | 'authorHeadline' | 'text' | 'comments'>;
   /** Comments by other people that got likes: style reference only. */
   humanExamples?: { text: string; likes: number }[];
@@ -117,7 +119,7 @@ TONE EXAMPLE (a different post, for style only)
 Post: "Shipped our new onboarding today. Took 3 rewrites."
 Good: "Congrats on shipping it! Third rewrite is usually the one that sticks."
 Bad: "What metrics are you using to evaluate onboarding conversion across cohorts?" (too formal, ignores the mood)
-${feedbackBlock(feedback)}
+${feedbackBlock(feedback, whatWorks)}
 Reply with JSON only: {"drafts":[{"angle":"...","text":"..."}]}`;
 
   // ---- dynamic: depends on this post ----
@@ -307,9 +309,10 @@ ${hasPost ? 'Mention one concrete detail from the post if it fits naturally. Nev
 Do not add new facts, numbers, experiences or invitations. Normal sentence case.`;
 
 /** Turn 👍/👎 and rewrite habits into lines for the comment prompt. */
-export function feedbackBlock(f?: DraftFeedback): string {
-  if (!f) return '';
-  const lines: string[] = [];
+export function feedbackBlock(f?: DraftFeedback, whatWorks = ''): string {
+  if (!f && !whatWorks) return '';
+  f ??= { liked: [], disliked: [], rewrites: {} };
+  const lines: string[] = whatWorks ? [whatWorks] : [];
   const habit: Record<string, string> = {
     Shorter: 'They usually want replies shorter than you would write.',
     Warmer: 'They like replies warmer and more personal.',

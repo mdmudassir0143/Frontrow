@@ -3,6 +3,7 @@ import type { Draft, MemoryEvent, Platform, PostIdea, ScrapedPost, Settings } fr
 import type { CustomPostRequest, CustomPostResult, RewriteRequest, ScoreResult } from './engine';
 import type { AIStatus } from './ai';
 import type { FactCheck } from './factcheck';
+import type { CommentThread } from './results';
 
 export type Request =
   | { type: 'posts:seen'; posts: ScrapedPost[] }
@@ -20,7 +21,8 @@ export type Request =
   | { type: 'theme:set'; theme: Settings['theme'] }
   | { type: 'identity:detected'; platform: Platform; handle: string }
   | { type: 'health:report'; platform: Platform; ok: boolean; path: string }
-  | { type: 'backup:now' };
+  | { type: 'backup:now' }
+  | { type: 'outcome:seen'; postId: string; threads: CommentThread[] };
 
 export interface ResponseMap {
   'posts:seen': Record<string, ScoreResult>;
@@ -39,6 +41,7 @@ export interface ResponseMap {
   'identity:detected': { saved: boolean };
   'health:report': { ok: true };
   'backup:now': { file: string };
+  'outcome:seen': { updated: number };
 }
 
 export type Reply<T extends Request['type']> = { ok: true; data: ResponseMap[T] } | { ok: false; error: string; help?: string; code?: string };

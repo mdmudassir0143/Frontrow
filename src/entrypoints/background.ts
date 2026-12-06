@@ -4,6 +4,7 @@ import { recordEvent, addVoiceSamples, consolidate } from '@/lib/memory';
 import { aiStatus, warmUp } from '@/lib/ai';
 import { getTrends } from '@/lib/trends';
 import { kvGet, kvSet } from '@/lib/db';
+import { recordOutcome } from '@/lib/results';
 import { STREAM_PORT, type Request, type StreamMessage, type StreamRequest } from '@/lib/messages';
 
 const DASHBOARD = '/dashboard.html';
@@ -74,6 +75,7 @@ async function handle(msg: Request): Promise<unknown> {
     case 'ai:warm': return { model: await warmIfIdle() };
     case 'theme:set': await saveSettings({ theme: msg.theme }); return { ok: true };
     case 'backup:now': return { file: await backupNow() };
+    case 'outcome:seen': return { updated: await recordOutcome(msg.postId, msg.threads.slice(0, 60)) };
     case 'health:report': {
       // Can Frontrow still read posts on this site? The popup warns when it can't.
       const h = await kvGet<Record<string, { ok: boolean; t: number; path: string }>>('health', {});

@@ -12,6 +12,7 @@ import { Button, SectionHead } from './ui';
 import { useKV, usePlatform, type Route } from './hooks';
 import { Metrics } from './Metrics';
 import { BestTime } from './BestTime';
+import { Results } from './Results';
 import { Composer } from '@/components/Composer';
 
 const DAY = 86_400_000;
@@ -74,6 +75,11 @@ export function Today({ settings, status, go }: { settings: Settings; status: AI
       </header>
 
       <AIBanner status={status} />
+
+      <section>
+        <SectionHead kicker="Your comments" title="Did it work?" />
+        <Results platform={platform} />
+      </section>
 
       <section>
         <SectionHead kicker="To post" title={`Today's ${name} ideas`} />

@@ -362,3 +362,34 @@ describe('judgeClaim (verdict decided in code)', () => {
     expect(judgeClaim('solana was founded in 2017 by anatoly', src).verdict).toBe('unknown');
   });
 });
+
+describe('Did it work?', () => {
+  beforeEach(async () => { await forgetEverything({ keepSettings: false }); });
+  it('remembers a posted comment with its draft style, then records its outcome', async () => {
+    const { rememberMyComment, recordOutcome, styleStats, whatWorksLine, toRevisit } = await import('@/lib/results');
+    const now = Date.now();
+    const post: any = { id: 'li:1', url: 'https://linkedin.com/x', author: 'Jane Doe', authorHandle: 'janedoe' };
+    const draft = { t: now - 60_000, type: 'insert', text: 'Evals first, then agents. Otherwise it is just a demo.', angle: 'Supportive' } as any;
+    await rememberMyComment({ t: now - 8 * 3_600_000, type: 'comment', platform: 'linkedin', postId: 'li:1', text: 'Evals first, then agents. Otherwise it is just a demo!' } as any, post, [draft]);
+    let all = await kvGet<any[]>('myComments', []);
+    expect(all[0]).toMatchObject({ style: 'Supportive', edited: true, postAuthor: 'Jane Doe', likes: 0 });
+    // The post page later shows the comment (text cut short by "… more"), 4 likes and a reply from the author.
+    const n = await recordOutcome('li:1', [
+      { author: 'Someone', text: 'Great post', likes: 9, replies: 0, repliers: [] },
+      { author: 'Me', text: 'Evals first, then agents. Otherwise it is', likes: 4, replies: 1, repliers: ['Jane Doe'] },
+    ]);
+    expect(n).toBe(1);
+    all = await kvGet<any[]>('myComments', []);
+    expect(all[0]).toMatchObject({ likes: 4, replies: 1, authorReplied: true });
+    expect(styleStats(all)[0]).toMatchObject({ style: 'Supportive', checked: 1, authorRate: 1 });
+    expect(toRevisit(all, now)).toHaveLength(0);
+    expect(whatWorksLine(all)).toBe(''); // not enough evidence yet
+  });
+  it('counts a comment written from scratch as "Your own"', async () => {
+    const { rememberMyComment } = await import('@/lib/results');
+    await rememberMyComment({ t: Date.now(), type: 'comment', platform: 'x', postId: 'x:9', text: 'Totally different words here' } as any, undefined,
+      [{ t: Date.now(), type: 'copy', text: 'Nothing alike at all, about cooking pasta', angle: 'Short' } as any]);
+    const all = await kvGet<any[]>('myComments', []);
+    expect(all[0].style).toBe('Your own');
+  });
+});
