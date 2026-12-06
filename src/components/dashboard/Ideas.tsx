@@ -3,7 +3,8 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { motion } from 'motion/react';
 import { ChevronDown, CornerUpRight, RotateCcw, CheckCheck } from 'lucide-react';
 import { db } from '@/lib/db';
-import { postIdeas, todayKey } from '@/lib/engine';
+import { todayKey } from '@/lib/engine';
+import { send } from '@/lib/messages';
 import { addVoiceSamples } from '@/lib/memory';
 import type { AIStatus } from '@/lib/ai';
 import type { PostIdea } from '@/lib/types';
@@ -18,14 +19,15 @@ function composerUrl(idea: PostIdea, text: string) {
 
 export function Ideas({ status, platform }: { status: AIStatus | null; platform?: 'linkedin' | 'x' }) {
   const row = useLiveQuery(() => db.suggestions.get(`ideas:${todayKey()}`), [], null);
-  const gen = useAction((regenerate: boolean) => postIdeas({ regenerate }));
+  // Through the background worker, so it shares the one-request-at-a-time queue with your comments.
+  const gen = useAction((regenerate: boolean, auto: boolean = false) => send({ type: 'ideas:generate', regenerate, auto }));
   const tried = useRef(false);
 
   // Write today's ideas automatically once, when the AI is ready and nothing is cached.
   useEffect(() => {
     if (row === undefined && status?.ok && !tried.current) {
       tried.current = true;
-      gen.run(false);
+      gen.run(false, true); // automatic: anything you ask for goes first
     }
   }, [row, status?.ok]);
 

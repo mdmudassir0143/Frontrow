@@ -3,7 +3,8 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { AnimatePresence, motion } from 'motion/react';
 import { Download, Upload, Trash2, Plus, X as XIcon, Sparkles, Pin } from 'lucide-react';
 import { db, kvGet, kvSet, type WeightMap } from '@/lib/db';
-import { consolidate, addVoiceSamples, EMPTY_VOICE } from '@/lib/memory';
+import { addVoiceSamples, EMPTY_VOICE } from '@/lib/memory';
+import { send } from '@/lib/messages';
 import { exportMemory, importMemory, forgetEverything, rescoreAll } from '@/lib/engine';
 import type { Platform, Settings, VoiceProfile } from '@/lib/types';
 import { Button, Chip, PlatformMark, SectionHead, Toggle, inputCls, useToast, cx } from './ui';
@@ -23,8 +24,8 @@ export function Memory({ settings, save }: { settings: Settings; save: (p: Parti
   }), []);
 
   const relearn = useAction(async () => {
-    const r = await consolidate(settings, { force: true });
-    await rescoreAll();
+    // Through the background worker: the AI runs one request at a time, with what you're waiting for first.
+    const r = await send({ type: 'memory:relearn' });
     toast(r.voiceError ? `Profiles updated. Voice: ${r.voiceError}` : 'Memory refreshed');
   });
 

@@ -75,6 +75,11 @@ async function handle(msg: Request): Promise<unknown> {
     case 'ai:warm': return { model: await warmIfIdle() };
     case 'theme:set': await saveSettings({ theme: msg.theme }); return { ok: true };
     case 'backup:now': return { file: await backupNow() };
+    case 'memory:relearn': {
+      const r = await consolidate(await getSettings(), { force: true });
+      await rescoreAll();
+      return { voiceError: (r as any)?.voiceError };
+    }
     case 'outcome:seen': return { updated: await recordOutcome(msg.postId, msg.threads.slice(0, 60)) };
     case 'health:report': {
       // Can Frontrow still read posts on this site? The popup warns when it can't.
@@ -97,7 +102,7 @@ async function handle(msg: Request): Promise<unknown> {
     case 'suggest:comment': return suggestComments(msg.postId, { regenerate: msg.regenerate, post: msg.post });
     case 'post:focus': await kvSet('focusPost', { id: msg.postId, platform: msg.platform, t: Date.now() }); return { ok: true };
     case 'post:custom': return customPost(msg.req);
-    case 'ideas:generate': return postIdeas({ regenerate: msg.regenerate });
+    case 'ideas:generate': return postIdeas({ regenerate: msg.regenerate, auto: msg.auto });
     case 'settings:get': return getSettings();
     case 'ai:status': return aiStatus(await getSettings());
     case 'paused:set': await setPaused(msg.paused); return { ok: true };
