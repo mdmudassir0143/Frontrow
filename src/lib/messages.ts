@@ -18,7 +18,9 @@ export type Request =
   | { type: 'dashboard:open'; hash?: string }
   | { type: 'ai:warm' }
   | { type: 'theme:set'; theme: Settings['theme'] }
-  | { type: 'identity:detected'; platform: Platform; handle: string };
+  | { type: 'identity:detected'; platform: Platform; handle: string }
+  | { type: 'health:report'; platform: Platform; ok: boolean; path: string }
+  | { type: 'backup:now' };
 
 export interface ResponseMap {
   'posts:seen': Record<string, ScoreResult>;
@@ -35,6 +37,8 @@ export interface ResponseMap {
   'ai:warm': { model: string | null };
   'theme:set': { ok: true };
   'identity:detected': { saved: boolean };
+  'health:report': { ok: true };
+  'backup:now': { file: string };
 }
 
 export type Reply<T extends Request['type']> = { ok: true; data: ResponseMap[T] } | { ok: false; error: string; help?: string; code?: string };

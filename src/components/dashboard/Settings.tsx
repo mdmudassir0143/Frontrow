@@ -6,6 +6,8 @@ import { rescoreAll } from '@/lib/engine';
 import { AIBanner } from './AIBanner';
 import { Button, Field, SectionHead, inputCls, useToast, cx, Code, Toggle } from './ui';
 import { useTheme } from '@/lib/theme';
+import { useKV } from './hooks';
+import { send } from '@/lib/messages';
 
 export function SettingsView({ settings, save, status, refreshStatus }: {
   settings: Settings; save: (p: Partial<Settings>) => Promise<Settings>; status: AIStatus | null; refreshStatus: () => void;
@@ -13,6 +15,8 @@ export function SettingsView({ settings, save, status, refreshStatus }: {
   const [d, setD] = useState(settings);
   const [saving, setSaving] = useState(false);
   const [, themePref, , setThemePref] = useTheme(settings.theme);
+  const detectedX = useKV<string>('detectedXHandle', '');
+  const lastBackup = useKV<number>('lastBackup', 0);
   const toast = useToast();
   useEffect(() => setD(settings), [JSON.stringify(settings)]);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setD((x) => ({ ...x, [k]: v }));
@@ -50,7 +54,14 @@ export function SettingsView({ settings, save, status, refreshStatus }: {
           <Field label="Name"><input className={inputCls} value={d.name} onChange={(e) => set('name', e.target.value)} /></Field>
           <Field label="Languages you post in"><input className={inputCls} value={d.languages} onChange={(e) => set('languages', e.target.value)} /></Field>
           <Field label="LinkedIn profile URL" hint="So Frontrow can recognise your own posts."><input className={inputCls} value={d.linkedinUrl} onChange={(e) => set('linkedinUrl', e.target.value)} placeholder="https://www.linkedin.com/in/you" /></Field>
-          <Field label="X handle"><input className={inputCls} value={d.xHandle} onChange={(e) => set('xHandle', e.target.value)} placeholder="@you" /></Field>
+          <Field
+            label="X handle"
+            hint={detectedX && detectedX.toLowerCase() !== d.xHandle.replace(/^@/, '').toLowerCase()
+              ? <>Signed in on X as <b>@{detectedX}</b>. <button type="button" className="font-medium text-ember underline underline-offset-2" onClick={() => set('xHandle', `@${detectedX}`)}>Use it</button>, then Save.</>
+              : 'So Frontrow can recognise your own posts.'}
+          >
+            <input className={inputCls} value={d.xHandle} onChange={(e) => set('xHandle', e.target.value)} placeholder="@you" />
+          </Field>
         </div>
         <Field label="Your niche / topics" hint="Comma separated. These are boosted when scoring posts and trends.">
           <textarea className={cx(inputCls, 'min-h-[72px]')} value={d.niche} onChange={(e) => set('niche', e.target.value)} placeholder="AI products, startups, frontend engineering" />
@@ -202,6 +213,21 @@ export function SettingsView({ settings, save, status, refreshStatus }: {
         <Field label={`Keep signals for ${d.retentionDays} days`}>
           <input type="range" min={14} max={365} step={7} value={d.retentionDays} onChange={(e) => set('retentionDays', +e.target.value)} className="accent-[var(--color-ember)]" />
         </Field>
+        <label className="flex items-center justify-between gap-6">
+          <span>
+            <span className="block text-[14px] font-medium">Weekly backup</span>
+            <span className="block text-[13px] text-ink-3">
+              Saves your voice, people and history (never API keys) to Downloads/Frontrow backups, so a Chrome reset doesn't wipe what Frontrow learned.
+              {lastBackup ? ` Last backup: ${new Date(lastBackup).toLocaleDateString()}.` : ''}
+            </span>
+          </span>
+          <Toggle checked={d.weeklyBackup} onChange={(v) => set('weeklyBackup', v)} label="Weekly backup" />
+        </label>
+        <div>
+          <Button onClick={async () => {
+            try { const r = await send({ type: 'backup:now' }); toast(`Saved to Downloads/${r.file}`); } catch (e: any) { toast(e.message); }
+          }}>Back up now</Button>
+        </div>
       </Group>
 
       <div className="sticky bottom-4 flex justify-end">

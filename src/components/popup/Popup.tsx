@@ -39,6 +39,9 @@ function openTab(url: string) {
 export function Popup() {
   const [settings, save, loaded] = useSettings();
   const [tab, setTab] = useState<Platform>('linkedin');
+  // Reported by the page script when you've scrolled a feed but no post could be read (last 24 h).
+  const health = useLiveQuery(async () => (await db.kv.get('health'))?.value as Record<string, { ok: boolean; t: number }> | undefined, []);
+  const broken = !!health?.[tab] && health[tab].ok === false && Date.now() - health[tab].t < 86_400_000;
   const [activeUrl, setActiveUrl] = useState('');
   const [status, setStatus] = useState<AIStatus | null>(null);
 
@@ -145,6 +148,12 @@ export function Popup() {
                 <span>Scroll your {SITES[tab].label} feed to find conversations</span>
                 <ArrowUpRight size={14} className="transition-transform group-hover:-translate-y-px group-hover:translate-x-px" />
               </button>
+            )}
+            {broken && (
+              <div role="alert" className="rounded-[12px] border border-err/40 bg-err-soft/40 px-3.5 py-3 text-[12.5px] leading-relaxed">
+                <div className="font-medium text-err">Frontrow can't read posts on {SITES[tab].label} right now</div>
+                <div className="mt-0.5 text-ink-2">The site may have changed its layout, so badges and drafts won't appear. Write a post and your ideas still work.</div>
+              </div>
             )}
             <CommentsBlock platform={tab} threshold={settings.hotThreshold} />
             <section>

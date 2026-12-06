@@ -34,6 +34,7 @@ export const DEFAULT_SETTINGS: Settings = {
   keepModelLoaded: '5m',
   theme: 'auto',
   factCheck: true,
+  weeklyBackup: true,
 };
 
 export async function getSettings(): Promise<Settings> {

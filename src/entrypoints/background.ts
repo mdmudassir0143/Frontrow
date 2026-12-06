@@ -1,5 +1,5 @@
 import { getSettings, nicheList, saveSettings } from '@/lib/settings';
-import { ingestPosts, suggestComments, setPaused, postIdeas, customPost, prefetchHot, rewriteComment, rescoreAll, noteActivity } from '@/lib/engine';
+import { ingestPosts, suggestComments, setPaused, postIdeas, customPost, prefetchHot, rewriteComment, rescoreAll, noteActivity, exportMemory } from '@/lib/engine';
 import { recordEvent, addVoiceSamples, consolidate } from '@/lib/memory';
 import { aiStatus, warmUp } from '@/lib/ai';
 import { getTrends } from '@/lib/trends';
@@ -73,9 +73,18 @@ async function handle(msg: Request): Promise<unknown> {
     }
     case 'ai:warm': return { model: await warmIfIdle() };
     case 'theme:set': await saveSettings({ theme: msg.theme }); return { ok: true };
+    case 'backup:now': return { file: await backupNow() };
+    case 'health:report': {
+      // Can Frontrow still read posts on this site? The popup warns when it can't.
+      const h = await kvGet<Record<string, { ok: boolean; t: number; path: string }>>('health', {});
+      h[msg.platform] = { ok: msg.ok, t: Date.now(), path: msg.path };
+      await kvSet('health', h);
+      return { ok: true };
+    }
     case 'identity:detected': {
       // Fill your handle in only if you haven't set one, so your own posts aren't scored as others'.
       const cur = await getSettings();
+      if (msg.platform === 'x' && /^[A-Za-z0-9_]{1,15}$/.test(msg.handle)) await kvSet('detectedXHandle', msg.handle);
       if (msg.platform !== 'x' || cur.xHandle || !/^[A-Za-z0-9_]{1,15}$/.test(msg.handle)) return { saved: false };
       await saveSettings({ xHandle: msg.handle });
       await rescoreAll();
@@ -94,8 +103,22 @@ async function handle(msg: Request): Promise<unknown> {
   }
 }
 
+/** Save your memory (no API keys) to Downloads/Frontrow backups/frontrow-YYYY-MM-DD.json. */
+async function backupNow(): Promise<string> {
+  const data = JSON.stringify(await exportMemory());
+  // Service workers can't make blob URLs, so the file goes out as a base64 data URL.
+  const bytes = new TextEncoder().encode(data);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const file = `Frontrow backups/frontrow-${new Date().toISOString().slice(0, 10)}.json`;
+  await browser.downloads.download({ url: `data:application/json;base64,${btoa(bin)}`, filename: file, saveAs: false, conflictAction: 'overwrite' });
+  await kvSet('lastBackup', Date.now());
+  return file;
+}
+
 async function dailyJobs() {
   const s = await getSettings();
+  if (s.weeklyBackup && Date.now() - (await kvGet<number>('lastBackup', 0)) > 7 * 86_400_000) await backupNow().catch(() => {});
   const last = await kvGet<number>('lastConsolidation', 0);
   if (Date.now() - last > 20 * 3_600_000) await consolidate(s).catch(() => {});
   const interest = await kvGet<Record<string, number>>('interest', {});

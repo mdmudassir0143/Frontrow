@@ -40,7 +40,7 @@ export default defineConfig({
   manifest: {
     name: 'Frontrow',
     description: 'Private, local suggestions for what to post and where to comment on LinkedIn and X. Never posts for you.',
-    permissions: ['storage', 'alarms', 'declarativeNetRequest', 'unlimitedStorage', 'clipboardWrite', 'scripting'],
+    permissions: ['storage', 'alarms', 'declarativeNetRequest', 'unlimitedStorage', 'clipboardWrite', 'scripting', 'downloads'],
     host_permissions: [
       'https://www.linkedin.com/*',
       'https://x.com/*',
