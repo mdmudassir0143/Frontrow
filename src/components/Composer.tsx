@@ -33,13 +33,17 @@ export function Composer({ platform, compact = false, aiOk = true }: { platform:
   useEffect(() => { kvGet<CustomPostResult[]>('customPosts', []).then(setHistory); }, [result]);
   useEffect(() => { setResult((r) => (r && r.platform !== platform ? null : r)); }, [platform]);
 
+  // Either box is enough: with only details, the details become the topic.
+  const canWrite = !!(topic.trim() || details.trim());
   async function write() {
-    if (!topic.trim() || busy) return;
+    if (!canWrite || busy) return;
+    const t = topic.trim() || details.trim().split(/(?<=[.!?\n])\s/)[0].slice(0, 120);
+    const d = topic.trim() ? details : details.trim().length > t.length ? details : '';
     setBusy(true);
     setError(null);
     setPartial([]);
     try {
-      setResult(await stream({ kind: 'custom', req: { platform, topic: topic.trim(), details, style, length } }, setPartial));
+      setResult(await stream({ kind: 'custom', req: { platform, topic: t, details: d, style, length } }, setPartial));
     } catch (e: any) {
       setError(e.message);
     }
@@ -85,7 +89,8 @@ export function Composer({ platform, compact = false, aiOk = true }: { platform:
               <div className={cx('mt-3 flex flex-wrap items-center gap-x-4 gap-y-2', compact && 'gap-x-3')}>
                 <Pills label="Style" value={style} onChange={setStyle} options={POST_STYLES as unknown as string[]} compact={compact} />
                 <Pills label="Length" value={length} onChange={setLength} options={POST_LENGTHS as unknown as string[]} compact={compact} />
-                <Button variant="ember" className={cx('ml-auto', compact && 'h-8 px-3 text-[12.5px]')} busy={busy} onClick={write} disabled={!topic.trim() || !aiOk}>
+                <Button variant="ember" className={cx('ml-auto', compact && 'h-8 px-3 text-[12.5px]')} busy={busy} onClick={write} disabled={!canWrite || !aiOk}
+                  title={!aiOk ? 'The local AI (Ollama) isn\u2019t reachable' : !canWrite ? 'Type a topic or some details first' : undefined}>
                   {busy ? 'Writing…' : 'Write 3 versions'}
                 </Button>
               </div>
