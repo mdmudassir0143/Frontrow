@@ -2,18 +2,18 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { Flame } from 'lucide-react';
 import { db } from '@/lib/db';
 import { goalsFor, goalState, type GoalState } from '@/lib/goals';
+import type { MyComment } from '@/lib/results';
 import type { Platform, Settings } from '@/lib/types';
 import { cx } from './dashboard/ui';
 
 export function useGoals(settings: Settings, platform: Platform): GoalState | undefined {
   const goals = goalsFor(settings, platform);
   return useLiveQuery(async () => {
-    const since = Date.now() - 90 * 86_400_000;
-    const [events, samples] = await Promise.all([
-      db.events.where('t').above(since).filter((e) => e.type === 'comment').toArray(),
+    const [row, samples] = await Promise.all([
+      db.kv.get('myComments'),
       db.voice.where('t').above(Date.now() - 8 * 86_400_000).toArray(),
     ]);
-    return goalState(events, samples, goals, Date.now(), platform);
+    return goalState((row?.value as MyComment[] | undefined) ?? [], samples, goals, Date.now(), platform);
   }, [goals.commentGoal, goals.postGoal, platform]);
 }
 

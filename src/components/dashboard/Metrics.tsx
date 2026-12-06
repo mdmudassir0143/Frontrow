@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { motion } from 'motion/react';
 import { db } from '@/lib/db';
+import type { MyComment } from '@/lib/results';
 import type { MemoryEvent, Platform, Settings } from '@/lib/types';
 import { truncate } from '@/lib/text';
 import { cx } from './ui';
@@ -26,10 +27,13 @@ export function useMetrics(platform: Platform, settings: Settings) {
   return useLiveQuery(async () => {
     const today = dayStart(Date.now());
     const from = today - (DAYS - 1) * DAY;
-    const [posts, events] = await Promise.all([
+    const [posts, events, myRow] = await Promise.all([
       db.posts.where('lastSeen').above(from).toArray(),
       db.events.where('t').above(from).toArray(),
+      db.kv.get('myComments'),
     ]);
+    // Comments you posted: the same list "Did it work?" and the goal ring use.
+    const C = ((myRow?.value as MyComment[] | undefined) ?? []).filter((c) => c.platform === platform && c.t >= from);
     const mineAll = (await db.posts.where('platform').equals(platform).toArray()).filter((p) => p.mine);
     const P = posts.filter((p) => p.platform === platform);
     const E = events.filter((e) => evPlatform(e) === platform);
@@ -38,7 +42,7 @@ export function useMetrics(platform: Platform, settings: Settings) {
     const read = new Array(DAYS).fill(0);
     const joined = new Array(DAYS).fill(0);
     for (const p of P) if (!p.mine && p.firstSeen >= from) read[Math.floor((dayStart(p.firstSeen) - from) / DAY)]++;
-    for (const e of E) if (e.type === 'comment') joined[Math.floor((dayStart(e.t) - from) / DAY)]++;
+    for (const c of C) joined[Math.floor((dayStart(c.t) - from) / DAY)]++;
 
     const avg = (k: 'likes' | 'comments') => (mineAll.length ? Math.round(mineAll.reduce((s, p) => s + (p.metrics?.[k] || 0), 0) / mineAll.length) : 0);
     const best = [...mineAll].sort((a, b) => (b.metrics?.likes || 0) - (a.metrics?.likes || 0))[0];
@@ -48,7 +52,7 @@ export function useMetrics(platform: Platform, settings: Settings) {
       worth: P.filter((p) => !p.mine && !p.dismissed && !p.commented && p.lastSeen > Date.now() - 2 * DAY && p.score >= settings.hotThreshold).length,
       minutesToday: Math.round(E.filter((e) => e.type === 'dwell' && e.t >= today).reduce((s, e) => s + (e.seconds || 0), 0) / 60),
       copied: E.filter((e) => e.type === 'copy' && e.t >= week).length,
-      joinedWeek: E.filter((e) => e.type === 'comment' && e.t >= week).length,
+      joinedWeek: C.filter((c) => c.t >= week).length,
       reacted: E.filter((e) => (e.type === 'like' || e.type === 'repost' || e.type === 'save') && e.t >= week).length,
       read, joined, from,
       mine: { count: mineAll.length, likes: avg('likes'), comments: avg('comments'), best },

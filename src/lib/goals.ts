@@ -1,5 +1,5 @@
 // Daily comment goal, weekly post goal and the streak (days in a row the comment goal was met).
-import type { MemoryEvent, Platform, VoiceSample } from './types';
+import type { Platform, VoiceSample } from './types';
 
 const DAY = 86_400_000;
 export const dayStart = (t: number) => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
@@ -16,7 +16,8 @@ export interface GoalState {
 }
 
 export function goalState(
-  events: Pick<MemoryEvent, 't' | 'type' | 'platform' | 'text' | 'postId'>[],
+  /** Your posted comments: the same list "Did it work?" shows. */
+  comments: { t: number; platform?: Platform; text?: string }[],
   samples: Pick<VoiceSample, 't' | 'kind' | 'platform' | 'posted'>[],
   goals: { commentGoal: number; postGoal: number },
   now = Date.now(),
@@ -25,8 +26,8 @@ export function goalState(
   const mine = (p?: Platform) => !platform || p === platform;
   const perDay = new Map<number, number>();
   const seen = new Set<string>();
-  for (const e of events) {
-    if (e.type !== 'comment' || !mine(e.platform)) continue;
+  for (const e of comments) {
+    if (!mine(e.platform)) continue;
     const key = e.text ? `${dayStart(e.t)}|${e.text.trim()}` : ''; // same text twice in a day = one comment
     if (key && seen.has(key)) continue;
     if (key) seen.add(key);
