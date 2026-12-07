@@ -209,3 +209,52 @@ export function dropNewClaims(rewrite: string, original: string): string {
   const kept = parts.filter((p) => !FIRST_PERSON.test(p) || HARMLESS_I.test(p));
   return kept.join(' ').trim();
 }
+
+// ---------- Background leaks ----------
+// The person's niche, samples and voice profile are in every prompt so drafts sound like them. Small
+// models then drop those topics ("x402", "agentic commerce") into posts about something else.
+// These helpers find background terms the current context never mentions, so we can ban and strip them.
+
+const GENERIC_CODE = /^\d+(k|m|s|x|h|d|th|st|nd|rd|am|pm|px|gb|mb)$/i;
+
+/** Distinctive terms in background text: code-like names (x402, k512), $tickers, and niche phrases. */
+export function distinctTerms(background: string, niche = ''): string[] {
+  const codes = (background.match(/\$[a-z][a-z0-9]{1,9}\b|\b[a-z]+-?\d+[a-z0-9]*\b|\b\d+[a-z]+[a-z0-9]*\b/gi) || [])
+    .filter((c) => !GENERIC_CODE.test(c));
+  // Each niche item ("agentic commerce", "Algorand") is a topic of theirs; skip tiny or generic ones.
+  const phrases = niche.split(/[,\n;/|]/).map((x) => x.trim()).filter((x) => x.length >= 4 && !/^(ai|tech|startups?|business|marketing|technology|growth|leadership|career|life)$/i.test(x));
+  return [...new Set([...codes, ...phrases].map((t) => t.toLowerCase()))];
+}
+
+const termRe = (t: string) => new RegExp(`(^|[^a-z0-9$])${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '[\\s-]+')}(?![a-z0-9])`, 'i');
+
+/** Mentioned in the text? Word-boundary, case-insensitive; "x402" also matches "X402" and "x-402"-free text only. */
+export function mentions(text: string, term: string): boolean {
+  return termRe(term).test(text);
+}
+
+/** Background terms the context does not mention: these must not appear in the output. */
+export function leakedTerms(background: string, context: string, niche = ''): string[] {
+  // A niche phrase counts as in context if its main word is there ("AI agents" vs "agents").
+  return distinctTerms(background, niche).filter((t) => !mentions(context, t) && !t.split(/\s+/).some((w) => w.length >= 5 && mentions(context, w)));
+}
+
+/** Remove sentences that mention any banned term. Keeps line breaks (paragraphs) intact. */
+export function stripTerms(text: string, terms: string[]): string {
+  if (!terms.length) return text;
+  const res = terms.map(termRe);
+  return text
+    .split('\n')
+    .map((line) => {
+      let dropped = false;
+      return line.split(/(?<=[.!?])\s+/).filter((s) => {
+        // A sentence that leans on a removed one ("It makes...") goes with it.
+        const drop = res.some((r) => r.test(s)) || (dropped && /^(it|this|that|they|these|those|its)\b/i.test(s));
+        dropped = drop;
+        return !drop;
+      }).join(' ');
+    })
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}

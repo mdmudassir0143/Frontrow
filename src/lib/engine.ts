@@ -1,7 +1,7 @@
 // The app's core operations, shared by the background worker and the dashboard.
 import { db, kvGet, kvSet, type WeightMap } from './db';
 import { DEFAULT_SETTINGS, getSettings, nicheList, linkedinSlug, saveSettings, xHandle } from './settings';
-import { dropEchoes, dropNewClaims, dropUnknownCodes, lightFix, meaningKept, extractTopics, hashText, humanizeComment, jaccard, scrubCliches, tokenize } from './text';
+import { dropEchoes, dropNewClaims, dropUnknownCodes, leakedTerms, stripTerms, lightFix, meaningKept, extractTopics, hashText, humanizeComment, jaccard, scrubCliches, tokenize } from './text';
 import { scorePost } from './scoring';
 import { aiBusy, completeJSON, partialItems } from './ai';
 import { commentAngles, commentPrompt, customPostPrompt, ideasPrompt, profileSetupPrompt, rewritePrompt, type RewriteAction } from './prompts';
@@ -92,7 +92,7 @@ export async function rescoreAll() {
 
 type Partial = (drafts: Draft[]) => void;
 /** Bump when the comment prompt changes, so drafts written with an older one are rewritten. */
-const COMMENT_PROMPT_V = 6;
+const COMMENT_PROMPT_V = 7;
 interface InFlight { promise: Promise<CommentResult>; listeners: Set<Partial>; last: Draft[]; background: boolean; ctrl: AbortController }
 const inFlight = new Map<string, InFlight>();
 let lastInteractive = 0;
@@ -231,8 +231,9 @@ export async function suggestComments(postId: string, { regenerate = false, post
     ]);
     const whatWorks = whatWorksLine(mine.filter((c) => c.platform === post.platform));
     const tone = await toneFor(s, { id: postId, text: post.text }, entry.ctrl.signal);
+    const avoid = offTopicTerms(s, voice, examples, `${post.text} ${(post.comments || []).map((c) => c.text).join(' ')}`);
     const { data, model } = await completeJSON<{ drafts: Draft[] }>(s, {
-      ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: base, feedback, whatWorks, tone }),
+      ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: base, feedback, whatWorks, tone, avoid }),
       // Always the comment model, also for draft-ahead: on a 16 GB Mac Ollama holds only one large
       // model, so drafting ahead with a different one would evict the model you're about to need.
       purpose: 'fast',
@@ -250,7 +251,7 @@ export async function suggestComments(postId: string, { regenerate = false, post
     const sources = `${post.text} ${(post.comments || []).map((c) => c.text).join(' ')} ${s.niche} ${s.goals} ${s.audience} ${s.name}`;
     const angles = commentAngles(post.platform, post.text, mode, tone.tone);
     const usable = (d: any) => cleanDrafts(draftsFrom(d, angles), angles)
-      .map((x) => ({ ...x, text: dropUnknownCodes(x.text, sources) }))
+      .map((x) => ({ ...x, text: stripTerms(dropUnknownCodes(x.text, sources), avoid) }))
       .filter((x) => !copiesExample(x.text, post.text))
       .filter((x) => x.text.length > 3);
     let added = usable(data);
@@ -260,7 +261,7 @@ export async function suggestComments(postId: string, { regenerate = false, post
     if (missing.length && added.length < angles.length && !entry.ctrl.signal.aborted) {
       try {
         const retry = await completeJSON<{ drafts: Draft[] }>(s, {
-          ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: [...base, ...added], feedback, whatWorks, tone }),
+          ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: [...base, ...added], feedback, whatWorks, tone, avoid }),
           purpose: 'fast', signal: entry.ctrl.signal, priority: background ? 'background' : 'user', maxTokens: 200, temperature: 0.6,
         });
         const more = usable(retry.data).filter((d) => !added.some((a) => a.angle === d.angle || a.text === d.text));
@@ -297,6 +298,7 @@ export async function rewriteComment(req: RewriteRequest, onPartial?: (items: Dr
   // Your own reply states a fact? Look it up first (Wikipedia, Hacker News) so the polish is accurate.
   const checking = req.action === 'Polish' && s.factCheck && looksFactual(req.text);
   const evidence = checking ? await findSources(req.text) : [];
+  const avoid = offTopicTerms(s, voice, [], `${req.text} ${post?.text || ''}`);
   // The verdict is decided in code from the source sentences; the model only writes the reply.
   const judged = checking ? judgeClaim(req.text, evidence) : undefined;
   const { data, model } = await completeJSON<{ drafts: Draft[] }>(s, {
@@ -304,6 +306,7 @@ export async function rewriteComment(req: RewriteRequest, onPartial?: (items: Dr
       settings: s, voice, text: req.text, action: req.action, post,
       sources: judged?.best ? [judged.best] : evidence.length ? evidence.slice(0, 1) : undefined,
       verdict: judged?.verdict,
+      avoid,
       tone: post ? (toneCache.get(post.id) ?? toneFromText(post.text)).tone : undefined,
     }),
     purpose: 'fast',
@@ -326,7 +329,7 @@ export async function rewriteComment(req: RewriteRequest, onPartial?: (items: Dr
     const got = Array.isArray(data.drafts) ? data.drafts : [];
     const pick = (re: RegExp, i: number) => String(got.find((d) => re.test(String(d?.angle)))?.text ?? got[i]?.text ?? '').trim();
     const guard = (t: string, minMeaning: number) => {
-      const out = dropNewClaims(dropEchoes(dropUnknownCodes(humanizeComment(t), sources), post?.text || ''), req.text);
+      const out = stripTerms(dropNewClaims(dropEchoes(dropUnknownCodes(humanizeComment(t), sources), post?.text || ''), req.text), avoid);
       return out && meaningKept(req.text, out) >= minMeaning ? out : '';
     };
     let improved = guard(pick(/clear|improv/i, 0), 0.5);
@@ -357,10 +360,10 @@ export async function rewriteComment(req: RewriteRequest, onPartial?: (items: Dr
     return { text: options[0].text, model, options, check };
   } else if (req.action === 'Question') {
     // The model writes only the question; your reply is kept exactly.
-    const q = dropUnknownCodes(humanizeComment(raw), sources);
+    const q = stripTerms(dropUnknownCodes(humanizeComment(raw), sources), avoid);
     text = q ? `${req.text.trim().replace(/\s+$/, '')} ${q}` : '';
   } else {
-    text = dropUnknownCodes(humanizeComment(raw), sources);
+    text = stripTerms(dropUnknownCodes(humanizeComment(raw), sources), avoid);
     if (req.action === 'Shorter' && text.length >= req.text.trim().length * 0.9) {
       // The model didn't shorten it: keep the first sentence of the original instead.
       const first = req.text.trim().split(/(?<=[.!?])\s+/)[0];
@@ -479,6 +482,18 @@ export async function postIdeas({ regenerate = false, auto = false } = {}): Prom
   return { ideas, model };
 }
 
+// ---------- Keep their other topics out ----------
+
+/** Everything about the person that goes into prompts: niche, goals, voice and past writing. */
+function backgroundOf(s: Settings, voice: { profile?: string; card?: string; rules?: string[] }, examples: { text: string }[] = []) {
+  return [s.niche, s.goals, s.audience, voice.profile, voice.card, ...(voice.rules || []), ...examples.map((e) => e.text)].filter(Boolean).join('\n');
+}
+
+/** Their background terms (x402, agentic commerce...) that this context never mentions. */
+export function offTopicTerms(s: Settings, voice: Parameters<typeof backgroundOf>[1], examples: { text: string }[], context: string) {
+  return leakedTerms(backgroundOf(s, voice, examples), context, s.niche);
+}
+
 // ---------- A post on a topic the user chose ----------
 
 export interface CustomPostRequest { platform: 'linkedin' | 'x'; topic: string; details?: string; style: string; length: string }
@@ -488,8 +503,9 @@ export async function customPost(req: CustomPostRequest, onPartial?: (posts: Dra
   if (!req.topic.trim()) throw new Error('Give a topic first.');
   const s = await getSettings();
   const [voice, examples] = await Promise.all([getVoice(), retrieveExamples(s, `${req.topic} ${req.details || ''}`, 4)]);
+  const avoid = offTopicTerms(s, voice, examples, `${req.topic} ${req.details || ''}`);
   const { data, model } = await completeJSON<{ posts: Draft[] }>(s, {
-    ...customPostPrompt({ settings: s, voice, examples, ...req }),
+    ...customPostPrompt({ settings: s, voice, examples, ...req, avoid }),
     purpose: 'quality',
     signal,
     maxTokens: 1400,
@@ -497,9 +513,10 @@ export async function customPost(req: CustomPostRequest, onPartial?: (posts: Dra
   });
   const posts = (Array.isArray(data.posts) ? data.posts : [])
     .filter((p) => p && typeof p.text === 'string' && p.text.trim())
-    .map((p) => ({ angle: String(p.angle || 'Version'), text: scrubCliches(p.text.trim()) }))
+    .map((p) => ({ angle: String(p.angle || 'Version'), text: stripTerms(scrubCliches(p.text.trim()), avoid) }))
+    .filter((p) => p.text.length > 20)
     .slice(0, 3);
-  if (!posts.length) throw new Error('The model did not return a post. Try again.');
+  if (!posts.length) throw new Error('The model did not return a usable post. Try again, or add more details.');
   const result: CustomPostResult = { ...req, id: `${Date.now().toString(36)}`, t: Date.now(), model, posts };
   const history = await kvGet<CustomPostResult[]>('customPosts', []);
   await kvSet('customPosts', [result, ...history].slice(0, 12));

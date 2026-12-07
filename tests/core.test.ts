@@ -231,6 +231,44 @@ describe('postKind', () => {
   });
 });
 
+describe('platform vibe', () => {
+  const settings = { name: 'Sam', niche: 'dev tools' } as any;
+  const post = (platform: 'x' | 'linkedin', text: string) => ({ platform, author: 'A', authorHeadline: '', text });
+
+  it('X replies are funny by default, LinkedIn stays supportive', async () => {
+    const { commentAngles } = await import('@/lib/prompts');
+    const text = 'We just shipped v2 of our CLI after 6 months of work.';
+    expect(commentAngles('x', text, 'quick')).toEqual(['Witty', 'Sarcastic']);
+    expect(commentAngles('x', text, 'more')).toContain('Hot take');
+    expect(commentAngles('linkedin', text, 'quick')).toContain('Supportive');
+  });
+
+  it('drops the jokes on sensitive posts, even on X', async () => {
+    const { commentAngles, isSensitive } = await import('@/lib/prompts');
+    const sad = 'My dad passed away last week. Hug your parents.';
+    expect(isSensitive(sad)).toBe(true);
+    expect(isSensitive('Shipped a new feature today')).toBe(false);
+    expect(commentAngles('x', sad, 'quick')).not.toContain('Sarcastic');
+  });
+
+  it('gives each platform its own system prompt', async () => {
+    const { commentPrompt } = await import('@/lib/prompts');
+    const x = commentPrompt({ settings, post: post('x', 'Shipped a new feature today') });
+    const li = commentPrompt({ settings, post: post('linkedin', 'Shipped a new feature today') });
+    expect(x.system).toMatch(/X vibe: be FUNNY/);
+    expect(li.system).toMatch(/LinkedIn vibe/);
+    expect(li.system).not.toMatch(/X vibe/);
+  });
+
+  it('X posts get humour styles in the composer', async () => {
+    const { postStyles, customPostPrompt } = await import('@/lib/prompts');
+    expect(postStyles('x')).toContain('Sarcastic');
+    expect(postStyles('linkedin')).toContain('Lesson learned');
+    const { prompt } = customPostPrompt({ settings, platform: 'x', topic: 'Mondays', style: 'Auto', length: 'Short' });
+    expect(prompt).toMatch(/dry sarcasm/);
+  });
+});
+
 describe('dropInventions', () => {
   it('removes made-up holdings but keeps real reactions', async () => {
     const { dropInventions } = await import('@/lib/text');
@@ -509,5 +547,85 @@ describe('tone: news-style labels are not a joke', () => {
     expect(toneFromText('Role: Backend engineer\nLocation: Remote\nApply: link in comments').tone).toBe('serious');
     expect(toneFromText("Me: I'm great at Excel\nInterviewer: So you know VLOOKUP?\nMe: ...").tone).toBe('joke');
     expect(toneFromText('Junior dev: it works on my machine\nSenior dev: then we ship your machine').tone).toBe('joke');
+  });
+});
+
+describe('gemini model', () => {
+  const RETIRED_MSG = 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).';
+
+  it('moves saved settings off a retired model', async () => {
+    const { getSettings, GEMINI_DEFAULT_MODEL } = await import('@/lib/settings');
+    expect(GEMINI_DEFAULT_MODEL).toBe('gemini-3.5-flash-lite');
+    await saveSettings({ geminiModel: 'gemini-2.5-flash' });
+    expect((await getSettings()).geminiModel).toBe('gemini-3.5-flash-lite');
+    await saveSettings({ geminiModel: 'models/gemini-3.5-flash' });
+    expect((await getSettings()).geminiModel).toBe('gemini-3.5-flash');
+  });
+
+  it('reads the replacement model out of Google\'s error', async () => {
+    const { geminiReplacement } = await import('@/lib/ai');
+    expect(geminiReplacement(RETIRED_MSG)).toBe('gemini-3.5-flash-lite');
+    expect(geminiReplacement('API key not valid')).toBeUndefined();
+  });
+
+  it('switches to the replacement on 404, retries and remembers it', async () => {
+    const { complete } = await import('@/lib/ai');
+    const { getSettings } = await import('@/lib/settings');
+    const calls: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      calls.push(url);
+      expect(url).not.toContain('key=');
+      expect((init.headers as any)['x-goog-api-key']).toBe('k');
+      if (url.includes('gemini-2.5-pro-old')) return new Response(JSON.stringify({ error: { message: RETIRED_MSG } }), { status: 404 });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] }), { status: 200 });
+    }) as any;
+    try {
+      const s = { ...(await saveSettings({ provider: 'gemini', geminiKey: 'k' })), geminiModel: 'gemini-2.5-pro-old' };
+      const r = await complete(s, { system: 's', prompt: 'p', json: true });
+      expect(r).toEqual({ text: '{"ok":true}', model: 'gemini-3.5-flash-lite' });
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toContain('/models/gemini-3.5-flash-lite:generateContent');
+      expect((await getSettings()).geminiModel).toBe('gemini-3.5-flash-lite');
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe('background leaks (x402 in a post about quantum)', () => {
+  const niche = 'AI agents, x402, agentic commerce, Algorand';
+  const background = `${niche}\nBuilt a paywall with x402 on Algorand. Agents paying agents is the future.`;
+
+  it('finds background terms the context never mentions', async () => {
+    const { leakedTerms } = await import('@/lib/text');
+    const leaked = leakedTerms(background, 'quantum', niche);
+    expect(leaked).toEqual(expect.arrayContaining(['x402', 'agentic commerce', 'algorand']));
+    // Talking about x402 on purpose? Then it's allowed.
+    expect(leakedTerms(background, 'why x402 matters for agents', niche)).not.toContain('x402');
+    expect(leakedTerms(background, 'commerce in 2027', niche)).not.toContain('agentic commerce');
+  });
+
+  it('strips leaked sentences (and the one leaning on them) but keeps the post', async () => {
+    const { stripTerms } = await import('@/lib/text');
+    const post = `Most people wait for big labs to unlock quantum potential. That mindset is holding us back.
+
+We need quantum friendly tools right now. Not tomorrow.
+
+X402 shows the path forward. It makes complex cryptography practical for daily use. We can build a secure future today.
+
+I see agentic commerce moving fast, but security cannot lag. What are you building with post quantum security?`;
+    const out = stripTerms(post, ['x402', 'agentic commerce', 'algorand']);
+    expect(out).not.toMatch(/x402|agentic commerce|It makes complex/i);
+    expect(out).toContain('We can build a secure future today.');
+    expect(out).toContain('What are you building with post quantum security?');
+    expect(out.split('\n\n')).toHaveLength(4);
+  });
+
+  it('names the off-topic terms in the composer prompt', async () => {
+    const { customPostPrompt } = await import('@/lib/prompts');
+    const { prompt } = customPostPrompt({ settings: { niche } as any, platform: 'linkedin', topic: 'quantum', style: 'Opinion', length: 'Medium', avoid: ['x402', 'agentic commerce'] });
+    expect(prompt).toMatch(/Never mention: x402, agentic commerce/);
+    expect(prompt).toMatch(/NOTHING else/);
   });
 });

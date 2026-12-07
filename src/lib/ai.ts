@@ -231,22 +231,51 @@ export async function warmUp(s: Settings, purpose: Purpose = 'fast') {
   return model;
 }
 
-async function geminiChat(s: Settings, o: CompleteOpts) {
-  if (!s.geminiKey) throw new AIError('bad_key', 'No Gemini API key set.', 'Add one in Settings, or switch back to Ollama.');
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${s.geminiModel}:generateContent?key=${encodeURIComponent(s.geminiKey)}`;
-  const r = await fetchJSON(url, {
+/** "models/gemini-2.5-flash is no longer available ... use models/gemini-3.5-flash-lite" -> the suggested model. */
+export function geminiReplacement(message: string): string | undefined {
+  if (!/no longer available|not found|deprecated|retired/i.test(message)) return undefined;
+  return message.match(/use (?:models\/)?(gemini-[\w.-]+?)(?=[\s,.;)]*(?:\s|$))/i)?.[1];
+}
+
+async function geminiRequest(s: Settings, model: string, o: CompleteOpts) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  return fetchJSON(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    // Key in a header, not the URL, so it never shows up in logs or error messages.
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': s.geminiKey },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: o.system }] },
       contents: [{ role: 'user', parts: [{ text: o.prompt }] }],
-      generationConfig: { temperature: o.temperature ?? 0.8, ...(o.json ? { responseMimeType: 'application/json' } : {}) },
+      generationConfig: {
+        temperature: o.temperature ?? 0.8,
+        ...(o.json ? { responseMimeType: 'application/json' } : {}),
+      },
     }),
   }, 60_000);
-  if (!r.ok) throw new AIError(r.status === 400 || r.status === 403 ? 'bad_key' : 'failed', `Gemini error ${r.status}: ${r.body.error?.message || ''}`);
-  const text = (r.body.candidates?.[0]?.content?.parts || []).map((p: any) => p.text).join('');
+}
+
+async function geminiChat(s: Settings, o: CompleteOpts) {
+  if (!s.geminiKey) throw new AIError('bad_key', 'No Gemini API key set.', 'Add one in Settings, or switch back to Ollama.');
+  let model = s.geminiModel.trim().replace(/^models\//, '') || 'gemini-3.5-flash-lite';
+  let r = await geminiRequest(s, model, o);
+  // Google retired the model: it names the replacement. Switch to it, remember it, retry once.
+  const next = !r.ok && r.status === 404 ? geminiReplacement(String(r.body?.error?.message || '')) : undefined;
+  if (next && next !== model) {
+    model = next;
+    r = await geminiRequest(s, model, o);
+    if (r.ok) {
+      const { saveSettings } = await import('./settings');
+      await saveSettings({ geminiModel: model }).catch(() => {});
+    }
+  }
+  if (!r.ok) {
+    const msg = String(r.body?.error?.message || '');
+    if (r.status === 404) throw new AIError('failed', `Gemini model "${model}" isn't available: ${msg}`, 'Set a current model in Settings, e.g. gemini-3.5-flash-lite.');
+    throw new AIError(r.status === 400 || r.status === 401 || r.status === 403 ? 'bad_key' : 'failed', `Gemini error ${r.status}: ${msg}`);
+  }
+  const text = (r.body.candidates?.[0]?.content?.parts || []).filter((p: any) => !p.thought).map((p: any) => p.text || '').join('');
   o.onText?.(text);
-  return { text, model: s.geminiModel };
+  return { text, model };
 }
 
 export function complete(s: Settings, o: CompleteOpts) {

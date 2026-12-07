@@ -1,6 +1,11 @@
 import { kvGet, kvSet } from './db';
 import type { Settings } from './types';
 
+/** Google retires Gemini models for new users; keep this on a current one. */
+export const GEMINI_DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+/** Models Google no longer serves to new keys. Saved settings using one are moved to the default. */
+const RETIRED_GEMINI = /^gemini-(1\.0|1\.5|2\.0|2\.5)-/;
+
 export const DEFAULT_SETTINGS: Settings = {
   onboarded: false,
   name: '',
@@ -18,7 +23,7 @@ export const DEFAULT_SETTINGS: Settings = {
   chatModel: '',
   embedModel: '',
   geminiKey: '',
-  geminiModel: 'gemini-2.5-flash',
+  geminiModel: GEMINI_DEFAULT_MODEL,
   trendsRegion: 'US',
   subreddits: '',
   rssFeeds: '',
@@ -46,6 +51,8 @@ export async function getSettings(): Promise<Settings> {
   const saved = await kvGet<Partial<Settings>>('settings', {});
   const s = { ...DEFAULT_SETTINGS, ...saved, weights: { ...DEFAULT_SETTINGS.weights, ...(saved.weights || {}) } };
   if (!saved.suggestMode && saved.autoSuggest === false) s.suggestMode = 'off'; // carry over the old switch
+  s.geminiModel = s.geminiModel.trim().replace(/^models\//, '');
+  if (!s.geminiModel || RETIRED_GEMINI.test(s.geminiModel)) s.geminiModel = GEMINI_DEFAULT_MODEL;
   return s;
 }
 

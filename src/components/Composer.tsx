@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { CheckCheck, CornerUpRight, History, PenLine, RotateCcw } from 'lucide-react';
 import { send, stream } from '@/lib/messages';
 import { kvGet } from '@/lib/db';
-import { POST_LENGTHS, POST_STYLES } from '@/lib/prompts';
+import { POST_LENGTHS, postStyles } from '@/lib/prompts';
 import type { CustomPostResult } from '@/lib/engine';
 import type { Draft, Platform } from '@/lib/types';
 import { Button, CopyButton, cx } from '@/components/dashboard/ui';
@@ -20,7 +20,10 @@ function composeUrl(platform: Platform, text: string) {
 export function Composer({ platform, compact = false, aiOk = true }: { platform: Platform; compact?: boolean; aiOk?: boolean }) {
   const [topic, setTopic] = useState('');
   const [details, setDetails] = useState('');
-  const [style, setStyle] = useState<string>('Auto');
+  const [chosenStyle, setStyle] = useState<string>('Auto');
+  // X and LinkedIn have different style pills; a style from the other platform falls back to Auto.
+  const styles = postStyles(platform);
+  const style = styles.includes(chosenStyle) ? chosenStyle : 'Auto';
   const [length, setLength] = useState<string>('Medium');
   const [open, setOpen] = useState(!compact);
   const [busy, setBusy] = useState(false);
@@ -87,7 +90,7 @@ export function Composer({ platform, compact = false, aiOk = true }: { platform:
                 className={cx(field, text, 'mt-3 resize-y leading-relaxed')}
               />
               <div className={cx('mt-3 flex flex-wrap items-center gap-x-4 gap-y-2', compact && 'gap-x-3')}>
-                <Pills label="Style" value={style} onChange={setStyle} options={POST_STYLES as unknown as string[]} compact={compact} />
+                <Pills label="Style" value={style} onChange={setStyle} options={styles as string[]} compact={compact} />
                 <Pills label="Length" value={length} onChange={setLength} options={POST_LENGTHS as unknown as string[]} compact={compact} />
                 <Button variant="ember" className={cx('ml-auto', compact && 'h-8 px-3 text-[12.5px]')} busy={busy} onClick={write} disabled={!canWrite || !aiOk}
                   title={!aiOk ? 'The local AI (Ollama) isn\u2019t reachable' : !canWrite ? 'Type a topic or some details first' : undefined}>
