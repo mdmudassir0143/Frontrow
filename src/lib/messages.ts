@@ -24,7 +24,9 @@ export type Request =
   | { type: 'backup:now' }
   | { type: 'outcome:seen'; postId: string; threads: CommentThread[] }
   | { type: 'memory:relearn' }
-  | { type: 'profile:import'; profile: OwnProfile };
+  | { type: 'profile:import'; profile: OwnProfile }
+  | { type: 'brand:learn' }
+  | { type: 'profile:fetch'; platform: Platform };
 
 export interface ResponseMap {
   'posts:seen': Record<string, ScoreResult>;
@@ -46,6 +48,8 @@ export interface ResponseMap {
   'outcome:seen': { updated: number };
   'memory:relearn': { voiceError?: string };
   'profile:import': { added: number; filled: string[]; suggested: string[] };
+  'brand:learn': import('./brand').BrandLearned;
+  'profile:fetch': { added: number; filled: string[]; suggested: string[]; name: string; posts: number };
 }
 
 export type Reply<T extends Request['type']> = { ok: true; data: ResponseMap[T] } | { ok: false; error: string; help?: string; code?: string };

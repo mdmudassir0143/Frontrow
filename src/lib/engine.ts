@@ -1,7 +1,7 @@
 // The app's core operations, shared by the background worker and the dashboard.
 import { db, kvGet, kvSet, type WeightMap } from './db';
 import { DEFAULT_SETTINGS, getSettings, nicheList, linkedinSlug, saveSettings, xHandle } from './settings';
-import { dropEchoes, dropNewClaims, dropUnknownCodes, leakedTerms, stripTerms, lightFix, meaningKept, extractTopics, hashText, humanizeComment, jaccard, scrubCliches, tokenize } from './text';
+import { dropEchoes, dropNewClaims, dropUnknownCodes, leakedTerms, stripTerms, lightFix, meaningKept, extractTopics, hashText, humanizeComment, humanizePost, jaccard, tokenize } from './text';
 import { scorePost } from './scoring';
 import { aiBusy, completeJSON, partialItems } from './ai';
 import { commentAngles, commentPrompt, customPostPrompt, ideasPrompt, profileSetupPrompt, rewritePrompt, type RewriteAction } from './prompts';
@@ -11,6 +11,11 @@ import { whatWorksLine, type MyComment } from './results';
 import { parseTone, toneFromText, tonePrompt, type Tone, type ToneRead } from './tone';
 import { claimQuery, findSources, judgeClaim, looksFactual, type FactCheck } from './factcheck';
 import type { Draft, DraftFeedback, HumanComment, OwnProfile, PostIdea, ProfileSuggestion, ScrapedPost, Settings, StoredPost } from './types';
+import {
+  addBrandSuggestions, brandAngle, brandLearnPrompt, brandText, connectionTargets, fillEmptyBrand, getBrand, matchesTarget,
+  parseBrandLearn, xFunny, brandBlock, type Brand, type BrandField, type BrandLearned,
+} from './brand';
+import { professionById } from './professions';
 
 export interface ScoreResult { score: number; reasons: string[]; hot: boolean; mine: boolean; /** You've commented on it: the page reports how your comment is doing. */ commented?: boolean }
 
@@ -26,6 +31,7 @@ async function scoreContext(s: Settings) {
     affinity: await kvGet<WeightMap>('affinity', {}),
     niche: nicheList(s),
     weights: s.weights,
+    targets: connectionTargets(await getBrand()),
   };
 }
 
@@ -92,7 +98,7 @@ export async function rescoreAll() {
 
 type Partial = (drafts: Draft[]) => void;
 /** Bump when the comment prompt changes, so drafts written with an older one are rewritten. */
-const COMMENT_PROMPT_V = 7;
+const COMMENT_PROMPT_V = 9;
 interface InFlight { promise: Promise<CommentResult>; listeners: Set<Partial>; last: Draft[]; background: boolean; ctrl: AbortController }
 const inFlight = new Map<string, InFlight>();
 let lastInteractive = 0;
@@ -225,15 +231,18 @@ export async function suggestComments(postId: string, { regenerate = false, post
   const entry: InFlight = { promise: null as any, listeners: new Set(onPartial ? [onPartial] : []), last: [], background, ctrl: new AbortController() };
   entry.promise = (async () => {
     const s = await getSettings();
-    const [voice, examples, humanExamples, feedback, mine] = await Promise.all([
-      getVoice(), retrieveExamples(s, post.text, 3), humanExamplesFor(post), kvGet<DraftFeedback>('draftFeedback', EMPTY_FEEDBACK),
-      kvGet<MyComment[]>('myComments', []),
+    const [voice, examples, humanExamples, feedback, mine, brand] = await Promise.all([
+      getVoice(), retrieveExamples(s, post.text, 6), humanExamplesFor(post), kvGet<DraftFeedback>('draftFeedback', EMPTY_FEEDBACK),
+      kvGet<MyComment[]>('myComments', []), getBrand(),
     ]);
     const whatWorks = whatWorksLine(mine.filter((c) => c.platform === post.platform));
     const tone = await toneFor(s, { id: postId, text: post.text }, entry.ctrl.signal);
-    const avoid = offTopicTerms(s, voice, examples, `${post.text} ${(post.comments || []).map((c) => c.text).join(' ')}`);
+    const avoid = offTopicTerms(s, voice, examples, `${post.text} ${(post.comments || []).map((c) => c.text).join(' ')}`, brand);
+    // Your brand: is the author someone you want a relationship with, and does the post touch your pillars?
+    const target = matchesTarget(`${post.author || ''} ${post.authorHeadline || ''}`, connectionTargets(brand));
+    const angle = brandAngle(brand, post.text);
     const { data, model } = await completeJSON<{ drafts: Draft[] }>(s, {
-      ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: base, feedback, whatWorks, tone, avoid }),
+      ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: base, feedback, whatWorks, tone, avoid, brand, target, angle }),
       // Always the comment model, also for draft-ahead: on a 16 GB Mac Ollama holds only one large
       // model, so drafting ahead with a different one would evict the model you're about to need.
       purpose: 'fast',
@@ -241,6 +250,8 @@ export async function suggestComments(postId: string, { regenerate = false, post
       priority: background ? 'background' : 'user',
       // Short replies only: 2 (or 3) of them, so the model can't keep the GPU busy rambling.
       maxTokens: mode === 'more' ? 360 : 260,
+      // A bit more randomness than the default: low temperature is what makes every draft come out the same shape.
+      temperature: 0.75,
       onText: (soFar) => {
         const items = partialItems(soFar);
         if (!items.length) return;
@@ -248,8 +259,8 @@ export async function suggestComments(postId: string, { regenerate = false, post
         entry.listeners.forEach((l) => l(entry.last));
       },
     });
-    const sources = `${post.text} ${(post.comments || []).map((c) => c.text).join(' ')} ${s.niche} ${s.goals} ${s.audience} ${s.name}`;
-    const angles = commentAngles(post.platform, post.text, mode, tone.tone);
+    const sources = `${post.text} ${(post.comments || []).map((c) => c.text).join(' ')} ${s.niche} ${s.goals} ${s.audience} ${s.name} ${brandText(brand)}`;
+    const angles = commentAngles(post.platform, post.text, mode, tone.tone, { onBrand: !!angle, xFunny: xFunny(brand) });
     const usable = (d: any) => cleanDrafts(draftsFrom(d, angles), angles)
       .map((x) => ({ ...x, text: stripTerms(dropUnknownCodes(x.text, sources), avoid) }))
       .filter((x) => !copiesExample(x.text, post.text))
@@ -261,7 +272,7 @@ export async function suggestComments(postId: string, { regenerate = false, post
     if (missing.length && added.length < angles.length && !entry.ctrl.signal.aborted) {
       try {
         const retry = await completeJSON<{ drafts: Draft[] }>(s, {
-          ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: [...base, ...added], feedback, whatWorks, tone, avoid }),
+          ...commentPrompt({ settings: s, voice, examples, post, humanExamples, mode, already: [...base, ...added], feedback, whatWorks, tone, avoid, brand, target, angle }),
           purpose: 'fast', signal: entry.ctrl.signal, priority: background ? 'background' : 'user', maxTokens: 200, temperature: 0.6,
         });
         const more = usable(retry.data).filter((d) => !added.some((a) => a.angle === d.angle || a.text === d.text));
@@ -294,11 +305,11 @@ export async function rewriteComment(req: RewriteRequest, onPartial?: (items: Dr
   for (const [k, f] of inFlight) if (f.background) { f.ctrl.abort(); prefetchQueue.unshift(k.slice('comment:'.length, k.lastIndexOf(':'))); }
   const s = await getSettings();
   const post = (req.postId ? await db.posts.get(req.postId) : undefined) ?? req.post;
-  const voice = await getVoice();
+  const [voice, brand] = await Promise.all([getVoice(), getBrand()]);
   // Your own reply states a fact? Look it up first (Wikipedia, Hacker News) so the polish is accurate.
   const checking = req.action === 'Polish' && s.factCheck && looksFactual(req.text);
   const evidence = checking ? await findSources(req.text) : [];
-  const avoid = offTopicTerms(s, voice, [], `${req.text} ${post?.text || ''}`);
+  const avoid = offTopicTerms(s, voice, [], `${req.text} ${post?.text || ''}`, brand);
   // The verdict is decided in code from the source sentences; the model only writes the reply.
   const judged = checking ? judgeClaim(req.text, evidence) : undefined;
   const { data, model } = await completeJSON<{ drafts: Draft[] }>(s, {
@@ -307,6 +318,7 @@ export async function rewriteComment(req: RewriteRequest, onPartial?: (items: Dr
       sources: judged?.best ? [judged.best] : evidence.length ? evidence.slice(0, 1) : undefined,
       verdict: judged?.verdict,
       avoid,
+      brand,
       tone: post ? (toneCache.get(post.id) ?? toneFromText(post.text)).tone : undefined,
     }),
     purpose: 'fast',
@@ -321,7 +333,7 @@ export async function rewriteComment(req: RewriteRequest, onPartial?: (items: Dr
     }),
   });
   const raw = String((Array.isArray(data.drafts) ? data.drafts[0]?.text : (data as any).text) || '').trim();
-  const sources = `${req.text} ${post?.text || ''} ${s.niche} ${s.goals} ${s.audience} ${s.name} ${evidence.map((e) => e.snippet).join(' ')}`;
+  const sources = `${req.text} ${post?.text || ''} ${s.niche} ${s.goals} ${s.audience} ${s.name} ${brandText(brand)} ${evidence.map((e) => e.snippet).join(' ')}`;
   let text: string;
   if (req.action === 'Polish') {
     // Clear + Engaging from the model (each must keep your meaning and invent nothing about you),
@@ -455,10 +467,10 @@ export async function postIdeas({ regenerate = false, auto = false } = {}): Prom
   const feedTopics = Object.entries(interest).sort((a, b) => b[1] - a[1]).slice(0, 15).map(([t]) => t);
   const hist = await kvGet<{ t: number; topics: string[] }[]>('topicHistory', []);
   const recentTopics = [...new Set(hist.filter((h) => Date.now() - h.t < 21 * 86_400_000).flatMap((h) => h.topics))].slice(0, 20);
-  const [voice, examples] = await Promise.all([getVoice(), retrieveExamples(s, [s.niche, ...feedTopics].join(' '), 4)]);
+  const [voice, examples, brand] = await Promise.all([getVoice(), retrieveExamples(s, [s.niche, ...feedTopics].join(' '), 4), getBrand()]);
   const { data, model } = await completeJSON<{ ideas: PostIdea[] }>(s, {
     ...ideasPrompt({
-      settings: s, voice, examples, feedTopics, recentTopics, count: 4,
+      settings: s, voice, examples, feedTopics, recentTopics, count: 4, brand,
       // Only trends that actually touch the user's niche — unrelated headlines produce off-topic ideas.
       trends: trends.items.filter((t) => (t.relevance ?? 0) >= 25).slice(0, 8),
     }),
@@ -473,8 +485,9 @@ export async function postIdeas({ regenerate = false, auto = false } = {}): Prom
       format: String(i.format || ''),
       topic: String(i.topic || ''),
       hook: String(i.hook || ''),
-      body: scrubCliches(String(i.body || i.hook || '')),
+      body: humanizePost(String(i.body || i.hook || '')),
       whyNow: String(i.whyNow || ''),
+      ...(i.pillar ? { pillar: String(i.pillar).slice(0, 60) } : {}),
     }))
     .slice(0, 4);
   if (!ideas.length) throw new Error('The model did not return any ideas. Try again.');
@@ -485,13 +498,14 @@ export async function postIdeas({ regenerate = false, auto = false } = {}): Prom
 // ---------- Keep their other topics out ----------
 
 /** Everything about the person that goes into prompts: niche, goals, voice and past writing. */
-function backgroundOf(s: Settings, voice: { profile?: string; card?: string; rules?: string[] }, examples: { text: string }[] = []) {
-  return [s.niche, s.goals, s.audience, voice.profile, voice.card, ...(voice.rules || []), ...examples.map((e) => e.text)].filter(Boolean).join('\n');
+function backgroundOf(s: Settings, voice: { profile?: string; card?: string; rules?: string[] }, examples: { text: string }[] = [], brand?: Brand) {
+  // Your brand's story names your products and companies: kept out of drafts on posts that don't mention them (no plugs).
+  return [s.niche, s.goals, s.audience, voice.profile, voice.card, ...(voice.rules || []), ...examples.map((e) => e.text), brand?.story].filter(Boolean).join('\n');
 }
 
 /** Their background terms (x402, agentic commerce...) that this context never mentions. */
-export function offTopicTerms(s: Settings, voice: Parameters<typeof backgroundOf>[1], examples: { text: string }[], context: string) {
-  return leakedTerms(backgroundOf(s, voice, examples), context, s.niche);
+export function offTopicTerms(s: Settings, voice: Parameters<typeof backgroundOf>[1], examples: { text: string }[], context: string, brand?: Brand) {
+  return leakedTerms(backgroundOf(s, voice, examples, brand), context, s.niche);
 }
 
 // ---------- A post on a topic the user chose ----------
@@ -502,10 +516,10 @@ export interface CustomPostResult extends CustomPostRequest { id: string; t: num
 export async function customPost(req: CustomPostRequest, onPartial?: (posts: Draft[]) => void, signal?: AbortSignal): Promise<CustomPostResult> {
   if (!req.topic.trim()) throw new Error('Give a topic first.');
   const s = await getSettings();
-  const [voice, examples] = await Promise.all([getVoice(), retrieveExamples(s, `${req.topic} ${req.details || ''}`, 4)]);
-  const avoid = offTopicTerms(s, voice, examples, `${req.topic} ${req.details || ''}`);
+  const [voice, examples, brand] = await Promise.all([getVoice(), retrieveExamples(s, `${req.topic} ${req.details || ''}`, 4), getBrand()]);
+  const avoid = offTopicTerms(s, voice, examples, `${req.topic} ${req.details || ''}`, brand);
   const { data, model } = await completeJSON<{ posts: Draft[] }>(s, {
-    ...customPostPrompt({ settings: s, voice, examples, ...req, avoid }),
+    ...customPostPrompt({ settings: s, voice, examples, ...req, avoid, brand }),
     purpose: 'quality',
     signal,
     maxTokens: 1400,
@@ -513,7 +527,7 @@ export async function customPost(req: CustomPostRequest, onPartial?: (posts: Dra
   });
   const posts = (Array.isArray(data.posts) ? data.posts : [])
     .filter((p) => p && typeof p.text === 'string' && p.text.trim())
-    .map((p) => ({ angle: String(p.angle || 'Version'), text: stripTerms(scrubCliches(p.text.trim()), avoid) }))
+    .map((p) => ({ angle: String(p.angle || 'Version'), text: stripTerms(humanizePost(p.text.trim()), avoid) }))
     .filter((p) => p.text.length > 20)
     .slice(0, 3);
   if (!posts.length) throw new Error('The model did not return a usable post. Try again, or add more details.');
@@ -533,10 +547,21 @@ export async function importProfile(p: OwnProfile): Promise<{ added: number; fil
   const s = await getSettings();
   const added = await addVoiceSamples(p.posts.map((text) => ({ platform: p.platform, kind: 'post' as const, text, source: p.url })));
   let ai: { niche?: string; audience?: string; goals?: string; tone?: string } = {};
+  const brandFilled: BrandField[] = [];
   try {
-    const { data } = await completeJSON(s, { ...profileSetupPrompt(p), purpose: 'fast', maxTokens: 200, temperature: 0.2 });
+    const { data } = await completeJSON(s, { ...profileSetupPrompt(p), purpose: 'fast', maxTokens: 480, temperature: 0.2 });
     const clean = (v: unknown, max: number) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max) || undefined;
+    const lines = (v: unknown, max: number) => (Array.isArray(v) ? v.join('\n') : String(v ?? '')).split(/\n+/).map((x) => x.trim()).filter(Boolean).join('\n').slice(0, max) || undefined;
     ai = { niche: clean(data?.niche, 160), audience: clean(data?.audience, 120), goals: clean(data?.goals, 120), tone: clean(data?.tone, 60) };
+    // Your brand: fill the empty fields, keep the rest as suggestions on the Brand page.
+    const proposals: { [K in BrandField]?: string } = {
+      positioning: clean(data?.positioning, 200), story: clean(data?.story, 500), pillars: lines(data?.pillars, 300), connections: clean(data?.connections, 200),
+      profession: professionById(String(data?.profession ?? '').trim().toLowerCase())?.id,
+    };
+    for (const k of Object.keys(proposals) as BrandField[]) if (!proposals[k]) delete proposals[k];
+    brandFilled.push(...await fillEmptyBrand(proposals));
+    const rest = Object.fromEntries(Object.entries(proposals).filter(([k]) => !brandFilled.includes(k as BrandField)));
+    await addBrandSuggestions(rest, 'profile');
   } catch { /* no model: still save posts and identity */ }
   const firstName = p.name.split(/\s+/)[0];
   const suggestion: ProfileSuggestion = {
@@ -555,8 +580,54 @@ export async function importProfile(p: OwnProfile): Promise<{ added: number; fil
   }
   if (Object.keys(patch).length) await saveSettings(patch as Record<string, string> as any);
   await kvSet('profileSuggestion', suggestion);
-  if (filled.length) await rescoreAll();
-  return { added, filled, suggested };
+  if (brandFilled.length) await kvSet('brandDirty', true);
+  if (filled.length || brandFilled.length) await rescoreAll();
+  return { added, filled: [...filled, ...brandFilled.map((k) => `brand.${k}`)], suggested };
+}
+
+// ---------- Learn your brand from your activity ----------
+
+/**
+ * What your own writing, the topics and people you engage with, and your draft feedback say about
+ * your brand. Saved as "learned" (shown on the Brand page) plus suggestions you can accept; it never
+ * overwrites what you wrote.
+ */
+export async function learnBrand({ background = false } = {}): Promise<BrandLearned> {
+  const s = await getSettings();
+  const [brand, own, interest, affinity, feedback, mine] = await Promise.all([
+    getBrand(), db.voice.orderBy('t').reverse().limit(15).toArray(), kvGet<WeightMap>('interest', {}), kvGet<WeightMap>('affinity', {}),
+    kvGet<DraftFeedback>('draftFeedback', EMPTY_FEEDBACK), kvGet<MyComment[]>('myComments', []),
+  ]);
+  if (own.length < 2 && Object.keys(interest).length < 5) {
+    throw new Error('Not enough to learn from yet. Write a few comments or posts, or import your profile, then try again.');
+  }
+  const names = Object.entries(affinity).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([n]) => n);
+  const seen = names.length ? await db.posts.where('author').anyOf(names).toArray() : [];
+  const headline = new Map(seen.map((p) => [p.author, p.authorHeadline || '']));
+  const { data } = await completeJSON(s, {
+    ...brandLearnPrompt({
+      stated: brandBlock(brand, { audience: s.audience, goals: s.goals }).replace(/^THEIR BRAND[^\n]*\n/, ''),
+      ownWriting: own.map((v) => v.text),
+      topics: Object.entries(interest).sort((a, b) => b[1] - a[1]).slice(0, 15).map(([t]) => t),
+      people: names.map((name) => ({ name, headline: headline.get(name) || '' })),
+      liked: feedback.liked.slice(-4).map((x) => x.text),
+      disliked: feedback.disliked.slice(-4).map((x) => x.text),
+      whatWorks: whatWorksLine(mine),
+    }),
+    purpose: 'quality', priority: background ? 'background' : 'user', maxTokens: 900, temperature: 0.3,
+  });
+  const { learned, proposals } = parseBrandLearn(data);
+  if (!learned.summary && !learned.themes.length) throw new Error('The model did not return a brand read. Try again.');
+  await kvSet('brandLearned', learned);
+  await addBrandSuggestions(proposals, 'activity');
+  await kvSet('brandDirty', false);
+  return learned;
+}
+
+/** Your brand changed: re-score the feed and drop replies written for the old brand. */
+export async function brandChanged() {
+  await rescoreAll();
+  await db.suggestions.filter((r) => r.key.startsWith('comment:')).delete();
 }
 
 // ---------- Memory export / import / forget ----------

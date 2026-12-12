@@ -8,7 +8,8 @@ import type { Settings } from '@/lib/types';
 import { AIBanner } from './AIBanner';
 import { Ideas } from './Ideas';
 import { PostRow } from './PostRow';
-import { Button, SectionHead } from './ui';
+import { Button, Callout, SectionHead } from './ui';
+import { EMPTY_BRAND, brandIsEmpty, type Brand } from '@/lib/brand';
 import { useKV, usePlatform, type Route } from './hooks';
 import { Metrics } from './Metrics';
 import { BestTime } from './BestTime';
@@ -27,6 +28,7 @@ export function Today({ settings, status, go }: { settings: Settings; status: AI
   const edition = Math.max(1, Math.floor((Date.now() - installedAt) / DAY) + 1);
 
   const [platform] = usePlatform();
+  const brandEmpty = brandIsEmpty({ ...EMPTY_BRAND, ...useKV<Partial<Brand>>('brand', {}) });
   const data = useLiveQuery(async () => {
     const recent = await db.posts.where('lastSeen').above(Date.now() - 2 * DAY).toArray();
     const candidates = recent
@@ -77,6 +79,14 @@ export function Today({ settings, status, go }: { settings: Settings; status: AI
       </header>
 
       <AIBanner status={status} />
+      {brandEmpty && (
+        <Callout
+          title="Tell Frontrow who you are as a brand"
+          action={<Button variant="ember" onClick={() => go('brand')}>Set up my brand <ArrowRight size={14} /></Button>}
+        >
+          Your audience, the people you want to connect with, why you post and what you stand for. Replies and ideas then build your persona, not just a good reply.
+        </Callout>
+      )}
 
       <section>
         <SectionHead kicker="Your comments" title="Did it work?" />

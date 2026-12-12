@@ -18,6 +18,15 @@ export function startScanner(adapter: Adapter, settings: Settings) {
   const tracked = new Map<string, Tracked>();
   const byEl = new WeakMap<HTMLElement, string>();
 
+  // The dashboard's "Fetch from my profile" opened this tab and asks what your profile says.
+  browser.runtime.onMessage.addListener((msg: any, _sender, reply) => {
+    if (msg?.type !== 'profile:read') return;
+    // Activity posts load lazily: nudge the page down so they render.
+    if (!adapter.ownProfile?.()?.posts.length) window.scrollBy(0, 900);
+    reply({ profile: adapter.ownProfile?.() ?? null, path: location.pathname });
+    return true;
+  });
+
   // ----- dwell -----
   const io = new IntersectionObserver((entries) => {
     const now = performance.now();

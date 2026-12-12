@@ -28,7 +28,7 @@ export const DEFAULT_SETTINGS: Settings = {
   subreddits: '',
   rssFeeds: '',
   hotThreshold: 60,
-  weights: { topic: 0.35, recency: 0.2, velocity: 0.2, crowd: 0.1, author: 0.15 },
+  weights: { topic: 0.35, recency: 0.2, velocity: 0.2, crowd: 0.1, author: 0.15, people: 0.2 },
   paused: false,
   retentionDays: 90,
   autoSuggest: true,

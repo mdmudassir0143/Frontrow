@@ -5,7 +5,7 @@ import type { Platform } from '@/lib/types';
 import { useDraftTool } from './draftTool';
 import { cx } from './dashboard/ui';
 
-const LABEL: Record<string, string> = { Shorter: 'Shorter', Warmer: 'Warmer', Funnier: 'Funnier', Expert: 'Expert', Question: '+ Question' };
+const LABEL: Record<string, string> = { Natural: 'More human', Shorter: 'Shorter', Warmer: 'Warmer', Funnier: 'Funnier', Expert: 'Expert', Question: '+ Question' };
 
 export function DraftActions({ text, setText, angle, postId, platform, compact = false }: {
   text: string; setText: (t: string) => void; angle: string; postId?: string; platform?: Platform; compact?: boolean;

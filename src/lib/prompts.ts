@@ -3,6 +3,8 @@
 import { truncate } from './text';
 import type { DraftFeedback, Settings, StoredPost, TrendItem, VoiceSample, EditPair } from './types';
 import type { Tone, ToneRead } from './tone';
+import { brandBlock, xFunny as xFunnyOf, type Brand } from './brand';
+import { PROFESSIONS } from './professions';
 
 /** `card` = the short daily style summary; when present it replaces the long profile, rules and examples. */
 type Voice = { profile?: string; rules?: string[]; card?: string };
@@ -13,7 +15,7 @@ const BANNED = [
   'Spot on', 'In today\'s fast-paced world', 'game-changer', 'delve', 'Absolutely!', 'Well said',
 ];
 
-function aboutYou(s: Settings, voice?: Voice) {
+function aboutYou(s: Settings, voice?: Voice, brand?: Brand, platform?: Platform) {
   const lines = [
     s.name && `Name: ${s.name}`,
     s.niche && `Niche / topics: ${s.niche}`,
@@ -25,12 +27,41 @@ function aboutYou(s: Settings, voice?: Voice) {
   ].filter(Boolean) as string[];
   if (voice?.card) {
     lines.push(`How they write (style card, learned from their writing, edits and feedback): ${voice.card}`);
-    return lines.join('\n');
+  } else {
+    if (voice?.profile) lines.push(`Voice profile (learned from their writing): ${voice.profile}`);
+    if (voice?.rules?.length) lines.push(`Style rules learned from how they edit drafts:\n- ${voice.rules.join('\n- ')}`);
   }
-  if (voice?.profile) lines.push(`Voice profile (learned from their writing): ${voice.profile}`);
-  if (voice?.rules?.length) lines.push(`Style rules learned from how they edit drafts:\n- ${voice.rules.join('\n- ')}`);
-  return lines.join('\n');
+  const b = brand ? brandBlock(brand, { platform }) : '';
+  return b ? `${lines.join('\n')}\n\n${b}` : lines.join('\n');
 }
+
+/** How the person's brand shapes replies: their point of view, never a plug. */
+const BRAND_RULE = `- Build THEIR BRAND quietly: it shows in WHAT they notice and how they think, never in how they describe themselves. When the post touches one of their pillars or beliefs, reply from that point of view. A reply must never read like a bio, a positioning line or a pitch. Never plug their work, never steer an unrelated post to their topics, never claim experience that is not in their background.`;
+
+/** What real comments sound like. Positive guidance: telling a model only what NOT to do leaves it writing like a model. */
+const HUMAN_REPLY = `HOW REAL PEOPLE COMMENT (write exactly like this)
+- React to ONE specific thing in the post: a line, a number, a moment, the part most people would skim past. Never summarise or restate the post back to them.
+- One thought per reply. No intro, no wrap-up, no moral or lesson at the end.
+- Type it the way you'd say it out loud to a colleague: short, plain words, contractions. Starting mid-thought is good ("ha, the part about...", "yeah, ...", "honestly ...", "wait, ...").
+- No buzzwords: leverage, landscape, navigate, unlock, elevate, robust, testament, resonate, journey, insightful, invaluable, game-changer, crucial, pivotal.
+- No AI patterns: "It's not just X, it's Y", three adjectives in a row, a rhetorical question you then answer, "Great point!" openers, explaining the joke, balancing both sides.
+- At most one exclamation mark. Don't tack on "Thoughts?" or "What do you think?". Ask a question only when you'd genuinely want the answer.
+- The replies must differ in shape, not just wording: one can be a single line or a fragment, another two sentences.
+
+MAKE IT A CONNECTION, NOT A COMMENT
+- Talk to the author like a peer you'd like to know: "you", their specific situation, their first name now and then (not in every reply).
+- Show you actually read it. A specific detail beats any amount of praise.
+- Relate with a feeling or a general observation ("that first week is always the loudest"), never an invented event from the person's life.
+- Leave a door open: something they'd naturally reply to, so the comment can turn into a conversation.`;
+
+/** What a real person's post sounds like, versus a content machine. */
+const HUMAN_POST = `WRITE LIKE A PERSON, NOT A CONTENT MACHINE
+- Sound like you're telling a friend over coffee: concrete details (a moment, a conversation, a number they gave), plain words, contractions.
+- Mix paragraph lengths naturally. No "broetry" (every sentence on its own line for drama), no emoji bullet lists, no 👇.
+- Never: "Here's the thing", "Let that sink in", "Read that again", "Unpopular opinion:" (unless it really is), "It's not about X. It's about Y.", three one-word sentences in a row, a rhetorical question you then answer.
+- One honest opinion or feeling, including doubt or a mistake. Slightly unpolished beats perfect.
+- Speak to the reader as a peer ("you"), so people who relate want to reply or reach out.
+- End where the thought ends: a takeaway, a feeling, or a genuine question. Never "Agree?" or "Thoughts?".`;
 
 /** Their other topics, absent from what this is about: name them so the model leaves them out. */
 function avoidBlock(avoid?: string[]) {
@@ -42,6 +73,20 @@ function avoidBlock(avoid?: string[]) {
 function examplesBlock(examples?: Example[], max = 600) {
   if (!examples?.length) return 'No writing samples yet.';
   return examples.map((e, i) => `[${i + 1}] (${e.kind} on ${e.platform}) ${truncate(e.text, max)}`).join('\n\n');
+}
+
+/** Their own comments first: how someone types replies is the best evidence of how a reply should sound. */
+function typingSamples(examples?: Example[]) {
+  if (!examples?.length) return 'No writing samples yet.';
+  const comments = examples.filter((e) => e.kind === 'comment');
+  const picked = [...comments, ...examples.filter((e) => e.kind !== 'comment')].slice(0, comments.length >= 2 ? 4 : 2);
+  return picked.map((e) => `- (${e.kind}) ${truncate(e.text, e.kind === 'comment' ? 200 : 240)}`).join('\n');
+}
+
+/** "Priya Sharma, PhD" -> "Priya". Nothing for brands, handles or initials. */
+export function firstName(author?: string): string {
+  const w = (author || '').replace(/^(dr|mr|mrs|ms|prof)\.?\s+/i, '').trim().split(/\s+/)[0] || '';
+  return /^[A-Z][a-z'-]{1,20}$/.test(w) ? w : '';
 }
 
 /** What kind of post this is, so replies can match it. Cheap heuristics, no model call. */
@@ -96,11 +141,13 @@ const VIBE: Record<Platform, {
   /** How original posts should feel. */ posts: string;
 }> = {
   linkedin: {
-    who: 'Replies read like a real professional typed them: warm, natural, specific to the post, adding real value.',
+    who: 'Replies read like a real professional typed them between meetings: warm, casual, specific to the post, the start of a conversation.',
     rules: `- LinkedIn vibe: professional but human. Warm, encouraging, thoughtful. Share a useful insight or experience-based angle.
 - Light humour is fine when the post invites it, but never snark, never mock, never edgy.`,
     example: `Post: "Shipped our new onboarding today. Took 3 rewrites."
-Good: "Congrats on shipping it! Third rewrite is usually the one that sticks."
+Good: "ha, third rewrite is always the one where you finally cut the part you were proudest of"
+Good: "Congrats on getting it out. What made you scrap the second version?"
+Bad: "Congratulations on this milestone! Iteration is key to building great products." (generic praise plus a lesson: reads like a bot)
 Bad: "What metrics are you using to evaluate onboarding conversion across cohorts?" (too formal, ignores the mood)`,
     posts: 'LinkedIn vibe: professional, insightful and human. Stories, lessons and opinions that make people stop scrolling and nod.',
   },
@@ -118,6 +165,17 @@ Bad: "Congratulations on shipping! Iteration is key to great UX." (earnest Linke
   },
 };
 
+/** X for someone whose X persona isn't about humour: short and sharp, their persona sets the tone. */
+const X_PLAIN: typeof VIBE['x'] = {
+  who: 'Replies read like a sharp, real person on X typed them: short, direct, specific to the post, in the persona described in THEIR BRAND.',
+  rules: `- X vibe: short and punchy, casual and direct. No corporate tone, no LinkedIn-style congratulations.
+- Follow their X persona from THEIR BRAND for tone. Humour only if the post invites it.`,
+  example: `Post: "Shipped our new onboarding today. Took 3 rewrites."
+Good: "third rewrite is usually where the real user shows up. nice work"
+Bad: "Congratulations on this amazing milestone! Iteration is key." (corporate, generic)`,
+  posts: 'X vibe: short, punchy and opinionated, in the persona described in THEIR BRAND. Casual, internet-native, never a shortened LinkedIn post.',
+};
+
 /** The same post-kind hints, but tuned for X's humour. */
 const X_KIND_GUIDE: Record<ReturnType<typeof postKind>['kind'], string> = {
   question: 'The post asks the audience something. Answer it, but make the answer funny: an exaggerated, ironic or brutally honest take.',
@@ -131,16 +189,30 @@ const X_KIND_GUIDE: Record<ReturnType<typeof postKind>['kind'], string> = {
 const KIND_GUIDE: Record<ReturnType<typeof postKind>['kind'], string> = {
   question: 'The post asks the audience something. The best replies simply ANSWER it, warmly and honestly, like a friend would, then add one small detail.',
   casual: 'This is a casual, conversational post. Reply like a real person scrolling: relaxed, friendly, short. Agreeing and adding a tiny observation is perfect. Do not lecture.',
-  announcement: 'This is an announcement or milestone. Lead with genuine congratulations or excitement that names the specific thing, then a short supportive note or question.',
+  announcement: 'This is an announcement or milestone. Congratulate the way a friend would ("congrats, ..." / "huge, ..."), tied to the specific thing, then one real detail or question. Never a formal note.',
   story: 'This is a personal story. React to the specific moment in it, relate briefly, be kind.',
-  opinion: 'This is an opinion. Supportive agreement that adds a reason, a gentle nuance, or a curious question all work.',
+  opinion: 'This is an opinion. Agree with a reason of your own, push back a little, or ask about the case where it breaks. Sound like a peer, not a fan.',
   educational: 'This is a how-to or lessons post. Say which point landed for you and why, add one practical tip, or ask a follow-up.',
 };
 
 export type CommentMode = 'quick' | 'more' | 'all';
 
-/** Which reply angles to write. Quick = the one most people would post, plus the best second. */
-export function commentAngles(platform: 'linkedin' | 'x', text: string, mode: CommentMode, tone?: Tone): string[] {
+/**
+ * Which reply angles to write. Quick = the one most people would post, plus the best second.
+ * `onBrand`: the post touches one of their pillars or beliefs, so "Your take" (their point of view) is
+ * one of the two quick replies. `xFunny: false`: their X persona isn't about humour.
+ */
+export function commentAngles(platform: 'linkedin' | 'x', text: string, mode: CommentMode, tone?: Tone, { onBrand = false, xFunny = true }: { onBrand?: boolean; xFunny?: boolean } = {}): string[] {
+  const base = anglesFor(platform, text, mode === 'quick' ? 'quick' : 'all', tone, xFunny);
+  if (!onBrand || tone === 'joke' || tone === 'sarcasm') return mode === 'more' ? anglesFor(platform, text, 'more', tone, xFunny) : base;
+  const all = anglesFor(platform, text, 'all', tone, xFunny);
+  const quick = [anglesFor(platform, text, 'quick', tone, xFunny)[0], 'Your take'];
+  if (mode === 'quick') return quick;
+  const full = [...quick, ...all.filter((a) => !quick.includes(a))];
+  return mode === 'more' ? full.filter((a) => !quick.includes(a)) : full;
+}
+
+function anglesFor(platform: 'linkedin' | 'x', text: string, mode: CommentMode, tone: Tone | undefined, xFunny: boolean): string[] {
   const pick = (quick: string[], all: string[]) => (mode === 'quick' ? quick : mode === 'more' ? all.filter((a) => !quick.includes(a)) : all);
   if (tone === 'joke' || tone === 'sarcasm') {
     // Playful posts get playful replies: no literal "Supportive" praise.
@@ -149,7 +221,7 @@ export function commentAngles(platform: 'linkedin' | 'x', text: string, mode: Co
     return pick(quick, all);
   }
   // X is funny by default, even on serious posts, unless humour would be cruel.
-  if (platform === 'x' && !isSensitive(text)) {
+  if (platform === 'x' && xFunny && !isSensitive(text)) {
     return pick(['Witty', 'Sarcastic'], ['Witty', 'Sarcastic', 'Hot take', 'Relatable', 'Short', 'Quote post']);
   }
   const k = postKind(text);
@@ -169,10 +241,11 @@ const ANGLE_GUIDE: Record<string, string> = {
   Roast: 'a light, affectionate roast of the situation in the post, the kind friends trade. Never mean.',
   'Dry one-liner': 'a deadpan one-liner in the same sarcastic spirit, gently poking at what the post mocks.',
   Relatable: 'a short "this is so true" reaction with a tiny relatable detail, still in the joke\'s spirit.',
-  Supportive: 'warm, positive agreement or encouragement that names one specific thing from the post. The reply most people would post.',
+  'Your take': 'their own point of view on the post, from THEIR BRAND (a belief they hold, or how they think about this), with one concrete reason. Agree or push back. Sounds like a peer chatting, not a positioning statement.',
+  Supportive: 'warm agreement that names one specific thing from the post, said casually like a colleague, not a cheerleader. The reply most people would post.',
   Answer: 'answers the question the post asks, honestly and casually. Only use what is known about the person; if unsure, a general "same here" plus a feeling is fine.',
   Add: 'agrees and adds one small, concrete point the post did not say.',
-  Question: 'a friendly, curious question that is easy for the author to answer.',
+  Question: 'a curious question about THEIR specific situation that they would enjoy answering. Not a generic "what do you think?".',
   Short: 'a quick 3-12 word reaction a real person would type.',
   'Quote post': '1-2 sentences the person would write when sharing this with their own followers.',
   'Repost with your take': '1-2 sentences the person would write when sharing this with their own followers.',
@@ -182,9 +255,15 @@ const ANGLE_GUIDE: Record<string, string> = {
  * Comment prompt. The system message holds everything that is the same for every post (rules,
  * the person, the tone example) so Ollama can reuse it from cache; the post comes last.
  */
-export function commentPrompt({ settings, voice, examples, post, humanExamples, mode = 'quick', already = [], feedback, whatWorks, tone, avoid }: {
+export function commentPrompt({ settings, voice, examples, post, humanExamples, mode = 'quick', already = [], feedback, whatWorks, tone, avoid, brand, target, angle }: {
   /** Background terms the post doesn't mention (see leakedTerms). */
   avoid?: string[];
+  /** Their brand brain. */
+  brand?: Brand;
+  /** The author is someone they want a relationship with: which kind (from brand.connections). */
+  target?: string | null;
+  /** The pillar or belief this post touches (from brandAngle). */
+  angle?: string | null;
   settings: Settings; voice?: Voice; examples?: Example[]; feedback?: DraftFeedback;
   /** Joke / sarcasm / serious, decided before drafting (see lib/tone.ts). */
   tone?: ToneRead;
@@ -199,30 +278,33 @@ export function commentPrompt({ settings, voice, examples, post, humanExamples, 
 }) {
   const k = postKind(post.text);
   const x = post.platform === 'x';
-  const angles = commentAngles(post.platform, post.text, mode, tone?.tone);
+  const funnyX = brand ? xFunnyOf(brand) : true;
+  const angles = commentAngles(post.platform, post.text, mode, tone?.tone, { onBrand: !!angle, xFunny: funnyX });
   const playful = tone?.tone === 'joke' || tone?.tone === 'sarcasm';
   const sensitive = isSensitive(post.text);
-  // On X every reply is funny unless the post is sensitive; on LinkedIn only playful posts are.
-  const funny = playful || (x && !sensitive);
-  const vibe = VIBE[post.platform];
+  // On X every reply is funny unless the post is sensitive or their X persona isn't about humour.
+  const funny = playful || (x && funnyX && !sensitive);
+  const vibe = x && !funnyX ? X_PLAIN : VIBE[post.platform];
 
   // ---- static: identical for every post on this platform, so it is cached between requests ----
   const system = `You write ${x ? 'X (Twitter)' : 'LinkedIn'} replies for ONE specific person, in their voice. ${vibe.who}
 
 ABOUT THE PERSON
-${aboutYou(settings, voice)}
+${aboutYou(settings, voice, brand, post.platform)}
 
 HARD RULES
 - Never invent anything about the person: no projects, companies, wallets, tokens, holdings, numbers, clients, launches or events unless they appear in ABOUT THE PERSON.
 - Never introduce products, tickers or technical terms that are not in the post itself.
 - Reply to THE POST only. The person's past writing is for voice only; never mention its topics.
 - Stay on the post's own topic. Only bring up the person's niche if the post is already about it.
-- Read the tone. If the post is a joke, meme or sarcastic, reply in the same spirit (play along, or add a dry one-liner). Never take sarcasm literally or praise what it is mocking.
+${brand ? `${BRAND_RULE}\n` : ''}- Read the tone. If the post is a joke, meme or sarcastic, reply in the same spirit (play along, or add a dry one-liner). Never take sarcasm literally or praise what it is mocking.
 - Never use: ${BANNED.join(', ')}.
 - Talk to the author ("you"), never about them in the third person. No hashtags.
 - Plain everyday language, contractions are good, match the post's energy. No em dashes or semicolons.
 ${vibe.rules}
 - If the post is about grief, illness, layoffs or a tragedy, drop all jokes and be kind and sincere.
+
+${HUMAN_REPLY}
 
 TONE EXAMPLE (a different post, for style only)
 ${vibe.example}
@@ -236,39 +318,47 @@ Reply with JSON only: {"drafts":[{"angle":"...","text":"..."}]}`;
   const limit = k.short
     ? (x ? 'Under 140 characters each.' : '1-2 short sentences each.')
     : (x ? 'Under 240 characters each.' : '1-3 sentences each, under 350 characters.');
-  const prompt = `THE PERSON'S PAST WRITING (voice only, different topics)
-${examplesBlock(examples?.slice(0, voice?.card ? 1 : 2), 280)}
+  const own = typingSamples(examples);
+  const first = firstName(post.author);
+  const prompt = `HOW THE PERSON ACTUALLY TYPES (copy the rhythm, length, punctuation and capitalisation; never the topics)
+${own}
 ${human.length ? `\nREAL COMMENTS THAT GOT LIKES (tone only)\n${human.map((c) => `- ${truncate(c.text, 160)}`).join('\n')}\n` : ''}
-THE POST (${x ? 'X' : 'LinkedIn'}) by ${post.author || 'someone'}${post.authorHeadline ? `, ${truncate(post.authorHeadline, 80)}` : ''}
+THE POST (${x ? 'X' : 'LinkedIn'}) by ${post.author || 'someone'}${post.authorHeadline ? `, ${truncate(post.authorHeadline, 80)}` : ''}${first && !x ? ` (first name: ${first})` : ''}
 """
 ${truncate(post.text, 1200)}
 """
 ${existing.length ? `\nOTHER PEOPLE'S COMMENTS (don't repeat them)\n${existing.map((c) => `- ${truncate(c.text, 160)}`).join('\n')}\n` : ''}
-${playful ? toneGuide(tone!) : sensitive ? `${KIND_GUIDE[k.kind]} This post is sensitive: no jokes, no sarcasm.` : x ? X_KIND_GUIDE[k.kind] : KIND_GUIDE[k.kind]}${funny && x ? ' At most one emoji, only if it lands the joke (like 💀 or 😭).' : !k.emoji && !playful ? ' No emoji.' : ''}
+${playful ? toneGuide(tone!) : sensitive ? `${KIND_GUIDE[k.kind]} This post is sensitive: no jokes, no sarcasm.` : x && funnyX ? X_KIND_GUIDE[k.kind] : KIND_GUIDE[k.kind]}${funny && x ? ' At most one emoji, only if it lands the joke (like 💀 or 😭).' : !k.emoji && !playful ? ' No emoji.' : ''}
+${angle ? `\nThis post touches their brand ("${truncate(angle, 120)}"): let their point of view on it come through.` : ''}${target ? `\nThe author is one of the people they want to build relationships with (${target}${brand?.connectionIntent ? `, for: ${truncate(brand.connectionIntent, 80)}` : ''}). Write replies that open a real conversation with them: a peer-level thought they would want to answer. No flattery, no pitch.` : ''}
 ${avoidBlock(avoid)}${already.length ? `\nAlready suggested (write different ones):\n${already.map((d) => `- ${d.text}`).join('\n')}\n` : ''}
 Write ${angles.length} replies to THE POST:
 ${angles.map((a, i) => `${i + 1}. "${a}": ${ANGLE_GUIDE[a]}`).join('\n')}
-${limit}
+${limit}${angles.length > 1 ? ' Make them different lengths and shapes.' : ''}
 Before answering, check each reply: it must not claim the person owns, holds, invested in, built or did anything that is not in ABOUT THE PERSON.
 
 Return JSON: {"drafts":[${angles.map((a) => `{"angle":"${a}","text":"..."}`).join(',')}]}`;
   return { system, prompt };
 }
 
-export function ideasPrompt({ settings, voice, examples, trends, feedTopics, recentTopics, count = 3 }: { settings: Settings; voice?: Voice; examples?: Example[]; trends?: TrendItem[]; feedTopics?: string[]; recentTopics?: string[]; count?: number }) {
-  const system = `You are a content strategist and ghost-writer for ONE specific person. You suggest original posts that grow their visibility with their target audience, written in their voice.
+export function ideasPrompt({ settings, voice, examples, trends, feedTopics, recentTopics, count = 3, brand }: { settings: Settings; voice?: Voice; examples?: Example[]; trends?: TrendItem[]; feedTopics?: string[]; recentTopics?: string[]; count?: number; brand?: Brand }) {
+  const funnyX = brand ? xFunnyOf(brand) : true;
+  const xVibe = funnyX ? VIBE.x : X_PLAIN;
+  const system = `You are a personal-brand strategist and ghost-writer for ONE specific person. You suggest original posts that build THEIR BRAND with the people they want to reach: each post should make people link the person with their pillars and point of view. Written in their voice.
 Ideas must be specific and timely, never generic advice. Never use: ${BANNED.join(', ')}.
 Stay inside the person's niche. Only use a trend if it genuinely connects to their niche; otherwise ignore it.
 Never invent product names, company names, numbers, quotes or events. If you mention something real, it must appear in the inputs below.
 Write from the person's own perspective (first person), as practical lessons, opinions or questions — not news summaries.
+
+${HUMAN_POST}${brand ? `
+Every idea serves one of their content pillars (or their positioning if they have no pillars) and argues from their beliefs and way of thinking. Spread the ideas across different pillars. Use only experience that is in their background.` : ''}
 Reply with JSON only.`;
   const trendLines = trends?.length
     ? trends.slice(0, 12).map((t) => `- ${t.title} (${t.source})`).join('\n')
     : '- (no trend data right now — rely on their feed topics)';
   const prompt = `ABOUT THE PERSON
-${aboutYou(settings, voice)}
+${aboutYou(settings, voice, brand)}
 
-THEIR PAST WRITING (match this voice)
+THEIR PAST WRITING (match this voice: their words, rhythm and how they open and close)
 ${examplesBlock(examples)}
 
 WHAT'S TRENDING NOW
@@ -281,10 +371,10 @@ TOPICS THEY POSTED ABOUT RECENTLY (avoid repeating; follow-ups are fine)
 ${recentTopics?.length ? recentTopics.join(', ') : '(none recorded)'}
 
 Suggest exactly ${count} post ideas: ${Math.ceil(count / 2)} for LinkedIn and ${Math.floor(count / 2)} for X. The two platforms need DIFFERENT vibes:
-- LinkedIn (formats: story, opinion, how-to, list, question): ${VIBE.linkedin.posts} A strong first line (hook), then 120-220 words, short paragraphs.
-- X (formats: joke, sarcasm, hot-take, meme, thread): ${VIBE.x.posts} A single post under 270 characters, or a funny thread of 3-5 posts separated by "\\n\\n---\\n\\n". Never a shortened LinkedIn post.
+- LinkedIn (formats: story, opinion, how-to, list, question): ${VIBE.linkedin.posts}${brand?.linkedinPersona ? ` Their LinkedIn persona: ${truncate(brand.linkedinPersona, 160)}.` : ''} A first line that sounds like the start of a conversation, not a headline, then 120-220 words.
+- X (formats: ${funnyX ? 'joke, sarcasm, hot-take, meme, thread' : 'hot-take, opinion, question, thread'}): ${xVibe.posts}${brand?.xPersona ? ` Their X persona: ${truncate(brand.xPersona, 160)}.` : ''} A single post under 270 characters, or a${funnyX ? ' funny' : 'n'} thread of 3-5 posts separated by "\\n\\n---\\n\\n". Never a shortened LinkedIn post.
 
-Return JSON: {"ideas":[{"platform":"linkedin"|"x","format":"story|opinion|how-to|list|question|joke|sarcasm|hot-take|meme|thread","topic":"2-4 words","hook":"first line","body":"full draft including the hook","whyNow":"one sentence on why this is timely for them"}]}`;
+Return JSON: {"ideas":[{"platform":"linkedin"|"x","format":"story|opinion|how-to|list|question|joke|sarcasm|hot-take|meme|thread","topic":"2-4 words","hook":"first line","body":"full draft including the hook","whyNow":"one sentence on why this is timely for them"${brand ? ',"pillar":"which of their content pillars this builds"' : ''}}]}`;
   return { system, prompt };
 }
 
@@ -317,9 +407,10 @@ const X_STYLE_GUIDE: Record<string, string> = {
 export const POST_LENGTHS = ['Short', 'Medium', 'Long'] as const;
 
 /** A post on a topic the person chose, with whatever details they gave. */
-export function customPostPrompt({ settings, voice, examples, platform, topic, details, style, length, avoid }: {
+export function customPostPrompt({ settings, voice, examples, platform, topic, details, style, length, avoid, brand }: {
   /** Background terms the topic and details don't mention (see leakedTerms). */
   avoid?: string[];
+  brand?: Brand;
   settings: Settings; voice?: Voice; examples?: Example[]; platform: 'linkedin' | 'x';
   topic: string; details?: string; style: string; length: string;
 }) {
@@ -327,23 +418,27 @@ export function customPostPrompt({ settings, voice, examples, platform, topic, d
     ? { Short: 'one post under 140 characters', Medium: 'one post under 280 characters', Long: 'a thread of 3-5 posts, each under 280 characters, separated by a blank line and numbered 1/, 2/ ...' }[length]
     : { Short: '40-80 words', Medium: '120-200 words', Long: '250-350 words' }[length];
   const x = platform === 'x';
-  const serious = isSensitive(`${topic} ${details || ''}`);
+  const funnyX = brand ? xFunnyOf(brand) : true;
+  const serious = isSensitive(`${topic} ${details || ''}`) || (x && !funnyX);
   const format = x
     ? `No hashtags unless the person asked. Punchy, casual, internet-native. Lowercase is fine. ${serious ? 'The topic is sensitive, so be sincere, not jokey.' : 'Every version must be genuinely funny: the joke is the point, not decoration.'}`
-    : 'Open with a 1-line hook that makes people click "see more". Short paragraphs (1-2 sentences) separated by blank lines. End with a line that invites comments. At most 3 relevant hashtags on the last line, or none.';
+    : 'Open with a first line that makes people want to read on, written like you would say it, not a headline. Short paragraphs separated by blank lines, but not one sentence per line. No hashtags unless their samples use them, then at most 2 on the last line.';
   const angles = style === 'Auto'
     ? (x && !serious
       ? 'Give each version a different kind of humour: 1) a witty observational joke, 2) dry sarcasm, 3) a spicy hot take or meme format.'
       : 'Give each version a different angle (for example: a story, a strong opinion, a practical takeaway).')
     : `All versions use the "${style}" style${X_STYLE_GUIDE[style] && x ? ` (${X_STYLE_GUIDE[style]})` : ''}, each with a different hook.`;
   const system = `You are a ghost-writer for ONE specific person. You write ${x ? 'X (Twitter)' : 'LinkedIn'} posts in their voice that their audience wants to read and engage with.
-${VIBE[platform].posts}
+${(x && !funnyX ? X_PLAIN : VIBE[platform]).posts}${brand ? `
+Write it from THEIR point of view: their beliefs and way of thinking (THEIR BRAND) where they fit the topic, so the post builds how they want to be known.` : ''}
 Never use these phrases: ${BANNED.join(', ')}.
 Use ONLY facts, names, numbers and events that appear in the person's topic and details. Never invent any. Where a specific would help but was not given, write a placeholder in square brackets, e.g. [number of users], so they can fill it in.
 Write in first person, as the person. ${x ? 'At most one emoji per post, only if it helps the joke.' : 'No emoji unless their samples use them.'}
+
+${HUMAN_POST}
 Reply with JSON only.`;
   const prompt = `ABOUT THE PERSON
-${aboutYou(settings, voice)}
+${aboutYou(settings, voice, brand, platform)}
 
 THEIR PAST WRITING (match the VOICE only: never reuse its topics, products, names or terms)
 ${examplesBlock(examples)}
@@ -367,12 +462,13 @@ Return JSON: {"posts":[{"angle":"short name of the angle","text":"the full post"
   return { system, prompt };
 }
 
-export const REWRITES = ['Shorter', 'Warmer', 'Funnier', 'Expert', 'Question'] as const;
+export const REWRITES = ['Natural', 'Shorter', 'Warmer', 'Funnier', 'Expert', 'Question'] as const;
 export type RewriteAction = typeof REWRITES[number] | 'Polish';
 
 const REWRITE_GUIDE: Record<RewriteAction, string> = {
+  Natural: 'Make it sound like a real person typed it quickly: plainer words, drop any polish, filler or wrap-up, one thought, casual rhythm. Keep the meaning. Usually a bit shorter.',
   Shorter: 'Make it shorter, about half the length. Keep the core point and the friendliness.',
-  Warmer: 'Make it warmer and more personal. Still sincere, never gushing.',
+  Warmer: 'Make it warmer and more personal: talk to the author directly about their specific situation, like a peer who wants to know them. Still sincere, never gushing.',
   Funnier: 'Add a light, playful touch, like a friendly understatement or a relatable joke about the situation in the post. It must still make complete sense and keep the original point. If no good joke fits, just make it more playful.',
   Expert: 'Make it sound more knowledgeable by using more precise wording about the post\'s topic. Only mention a fact if it is widely known and certainly true. Never invent numbers, names, product versions or experiences.',
   Question: 'Write ONLY one short, genuine, easy-to-answer question to the author. It will be added after the reply above, so do not repeat the reply.',
@@ -380,9 +476,10 @@ const REWRITE_GUIDE: Record<RewriteAction, string> = {
 };
 
 /** Rewrite one reply (a draft, or the person's own text for Polish). */
-export function rewritePrompt({ settings, voice, text, action, post, sources, verdict, tone, avoid }: {
+export function rewritePrompt({ settings, voice, text, action, post, sources, verdict, tone, avoid, brand }: {
   /** Background terms neither the reply nor the post mention. */
   avoid?: string[];
+  brand?: Brand;
   settings: Settings; voice?: Voice; text: string; action: RewriteAction;
   post?: Pick<StoredPost, 'platform' | 'author' | 'text'>;
   /** Evidence for a factual claim in the reply (Polish only); the best one first. */
@@ -393,12 +490,12 @@ export function rewritePrompt({ settings, voice, text, action, post, sources, ve
   tone?: Tone;
 }) {
   const checking = action === 'Polish' && !!sources?.length && !!verdict;
-  const xFunny = post?.platform === 'x' && !isSensitive(post.text) && !checking;
-  const system = `You edit social media replies for ONE specific person so they sound like that person typed them. The person is REPLYING to someone else's post; they are not its author, so never write as if they made, built or launched what the post describes. If the post is sarcastic or a joke, read it that way and never praise what it mocks. Plain, natural language. Never use: ${BANNED.join(', ')}. No hashtags, no em dashes. Never invent anything about the person.
+  const xFunny = post?.platform === 'x' && !isSensitive(post.text) && !checking && (!brand || xFunnyOf(brand));
+  const system = `You edit social media replies for ONE specific person so they sound like that person typed them. The person is REPLYING to someone else's post; they are not its author, so never write as if they made, built or launched what the post describes. If the post is sarcastic or a joke, read it that way and never praise what it mocks. Plain, natural language, the way people actually type replies: contractions, short words, one thought, no wrap-up, at most one exclamation mark, no buzzwords. Never use: ${BANNED.join(', ')}. No hashtags, no em dashes. Never invent anything about the person.
 ${xFunny ? 'This is a reply on X, where witty, sarcastic and playful replies do best. Keep the humour and edge; never make it earnest or corporate.' : post?.platform === 'linkedin' ? 'This is a reply on LinkedIn: warm, professional and human.' : ''}
 
 ABOUT THE PERSON
-${aboutYou(settings, voice)}
+${aboutYou(settings, voice, brand, post?.platform)}
 
 Reply with JSON only: {"drafts":[{"angle":"...","text":"..."}]}`;
   const prompt = `${post ? `THE POST (${post.platform === 'x' ? 'X' : 'LinkedIn'}) by ${post.author || 'someone'}\n"""\n${truncate(post.text, 900)}\n"""\n\n` : ''}THE REPLY
@@ -492,6 +589,11 @@ Fill in:
 - audience: who they want to reach, one short phrase
 - goals: what they seem to want from posting, one short phrase
 - tone: how they write, 3-5 words
-Return JSON: {"niche":"...","audience":"...","goals":"...","tone":"..."}`,
+- positioning: one line on what they want to be known for, from their headline and about
+- story: their real background and proof points in 1-3 sentences, ONLY facts the profile states (roles, companies, things built). Empty if none.
+- pillars: 3-5 themes they post about, one per line
+- connections: the kinds of people they seem to want to connect with, comma separated
+- profession: the ONE id that fits best: ${PROFESSIONS.map((p) => `${p.id} (${p.label})`).join(', ')}. Use "" if none fits.
+Return JSON: {"niche":"...","audience":"...","goals":"...","tone":"...","positioning":"...","story":"...","pillars":"...","connections":"...","profession":"..."}`,
   };
 }

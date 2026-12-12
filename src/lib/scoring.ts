@@ -1,5 +1,6 @@
 // Comment-opportunity scoring. Pure functions, easy to test and tune.
 import type { Metrics, Settings } from './types';
+import { matchesTarget } from './brand';
 
 const HOUR = 3_600_000;
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
@@ -11,6 +12,7 @@ export interface Scorable {
   postedAt: number | null;
   firstSeen?: number;
   author?: string;
+  authorHeadline?: string;
 }
 
 export interface ScoreContext {
@@ -18,6 +20,8 @@ export interface ScoreContext {
   affinity: Record<string, number>;
   niche: string[];
   weights?: Settings['weights'];
+  /** People you want relationships with (brand.connections), matched on the author's name and headline. */
+  targets?: string[];
 }
 
 export function topicScore(topics: string[], interest: Record<string, number>, niche: string[]): number {
@@ -62,7 +66,8 @@ export function authorScore(affinity: Record<string, number>, author?: string): 
 }
 
 export function scorePost(p: Scorable, ctx: ScoreContext, now = Date.now()) {
-  const w = ctx.weights || { topic: 0.35, recency: 0.2, velocity: 0.2, crowd: 0.1, author: 0.15 };
+  const w = ctx.weights || { topic: 0.35, recency: 0.2, velocity: 0.2, crowd: 0.1, author: 0.15, people: 0.2 };
+  const target = matchesTarget(`${p.author || ''} ${p.authorHeadline || ''}`, ctx.targets || []);
   const age = ageHoursOf(p, now);
   const parts = {
     topic: topicScore(p.topics, ctx.interest, ctx.niche),
@@ -70,10 +75,13 @@ export function scorePost(p: Scorable, ctx: ScoreContext, now = Date.now()) {
     velocity: velocityScore(p, now),
     crowd: crowdScore(p.metrics.comments),
     author: authorScore(ctx.affinity, p.author),
+    people: target ? 1 : 0,
   };
-  const keys = Object.keys(w) as (keyof typeof w)[];
-  const wsum = keys.reduce((s, k) => s + w[k], 0) || 1;
-  const score = Math.round((keys.reduce((s, k) => s + w[k] * parts[k], 0) / wsum) * 100);
+  const keys = (Object.keys(w) as (keyof typeof w)[]).filter((k) => k in parts);
+  // "People" only counts once you've said who you want to connect with; until then it doesn't dilute the rest.
+  const used = ctx.targets?.length ? keys : keys.filter((k) => k !== 'people');
+  const wsum = used.reduce((s, k) => s + (w[k] ?? 0), 0) || 1;
+  const score = Math.round((used.reduce((s, k) => s + (w[k] ?? 0) * parts[k], 0) / wsum) * 100);
 
   const reasons: string[] = [];
   if (parts.topic > 0.5) reasons.push('In your niche');
@@ -81,6 +89,7 @@ export function scorePost(p: Scorable, ctx: ScoreContext, now = Date.now()) {
   if (age != null && age < 3) reasons.push('Fresh');
   if (parts.velocity > 0.5) reasons.push('Rising fast');
   if (p.metrics.comments < 10) reasons.push('Few comments yet');
-  if (parts.author > 0.3) reasons.push('Someone you engage with');
+  if (target) reasons.push(`Someone you want to connect with (${target})`);
+  else if (parts.author > 0.3) reasons.push('Someone you engage with');
   return { score, parts, reasons };
 }

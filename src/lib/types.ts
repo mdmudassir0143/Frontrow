@@ -106,6 +106,8 @@ export interface PostIdea {
   hook: string;
   body: string;
   whyNow: string;
+  /** The content pillar this idea builds (from your brand). */
+  pillar?: string;
 }
 
 export interface SuggestionRow {
@@ -162,7 +164,8 @@ export interface Settings {
   subreddits: string;
   rssFeeds: string;
   hotThreshold: number;
-  weights: { topic: number; recency: number; velocity: number; crowd: number; author: number };
+  /** `people`: the author is someone you want to build a relationship with (from your brand). */
+  weights: { topic: number; recency: number; velocity: number; crowd: number; author: number; people: number };
   paused: boolean;
   retentionDays: number;
   /** Old on/off switch, kept so earlier settings still load. Use suggestMode. */

@@ -1,5 +1,5 @@
 import { getSettings, nicheList, saveSettings } from '@/lib/settings';
-import { ingestPosts, suggestComments, setPaused, postIdeas, customPost, prefetchHot, rewriteComment, rescoreAll, noteActivity, exportMemory, idleFor, todayKey, importProfile } from '@/lib/engine';
+import { ingestPosts, suggestComments, setPaused, postIdeas, customPost, prefetchHot, rewriteComment, rescoreAll, noteActivity, exportMemory, idleFor, todayKey, importProfile, learnBrand } from '@/lib/engine';
 import { recordEvent, addVoiceSamples, consolidate, refreshStyleCard } from '@/lib/memory';
 import { aiStatus, warmUp, aiBusy } from '@/lib/ai';
 import { getTrends } from '@/lib/trends';
@@ -80,6 +80,8 @@ async function handle(msg: Request): Promise<unknown> {
     case 'theme:set': await saveSettings({ theme: msg.theme }); return { ok: true };
     case 'backup:now': return { file: await backupNow() };
     case 'profile:import': return importProfile(msg.profile);
+    case 'brand:learn': return learnBrand();
+    case 'profile:fetch': return fetchOwnProfile(msg.platform);
     case 'memory:relearn': {
       const r = await consolidate(await getSettings(), { force: true });
       await rescoreAll();
@@ -112,6 +114,51 @@ async function handle(msg: Request): Promise<unknown> {
     case 'ai:status': return aiStatus(await getSettings());
     case 'paused:set': await setPaused(msg.paused); return { ok: true };
     case 'dashboard:open': await openDashboard(msg.hash); return { ok: true };
+  }
+}
+
+/**
+ * "Fetch from my profile" on the Brand page: open your own profile in a background tab, wait until
+ * the page shows it (name, headline, about, recent posts), import it, and close the tab again.
+ */
+async function fetchOwnProfile(platform: 'linkedin' | 'x') {
+  const s = await getSettings();
+  let url: string;
+  if (platform === 'linkedin') {
+    // /in/me/ redirects to whoever is signed in.
+    url = /linkedin\.com\/in\//i.test(s.linkedinUrl) ? s.linkedinUrl : 'https://www.linkedin.com/in/me/';
+  } else {
+    const handle = s.xHandle.replace(/^@/, '').trim() || (await kvGet<string>('detectedXHandle', ''));
+    if (!handle) throw Object.assign(new Error('Frontrow doesn\'t know your X handle yet.'), { help: 'Add it in Settings, or open x.com once while signed in, then try again.' });
+    url = `https://x.com/${handle}`;
+  }
+  const tab = await browser.tabs.create({ url, active: false });
+  try {
+    type Profile = import('@/lib/types').OwnProfile;
+    let profile: Profile | null = null;
+    let lastPath = '';
+    const started = Date.now();
+    // Up to 40 s: wait for the profile, then a few more seconds for its posts to load.
+    while (Date.now() - started < 40_000) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const r = await browser.tabs.sendMessage(tab.id!, { type: 'profile:read' }).catch(() => null) as { profile: Profile | null; path: string } | null;
+      if (!r) continue; // still loading, or the content script isn't in yet
+      lastPath = r.path;
+      if (r.profile) {
+        profile = r.profile;
+        if (r.profile.posts.length >= 3 || Date.now() - started > 15_000) break;
+      }
+    }
+    if (!profile) {
+      const signedOut = /login|signin|authwall|i\/flow/i.test(lastPath);
+      throw Object.assign(new Error(signedOut ? `You're not signed in to ${platform === 'x' ? 'X' : 'LinkedIn'} in this browser.` : 'Couldn\'t read your profile page.'),
+        { help: signedOut ? 'Sign in, then try again.' : 'Open your profile yourself and click "Set up Frontrow from my profile".' });
+    }
+    if (platform === 'linkedin' && !/linkedin\.com\/in\//i.test(s.linkedinUrl)) await saveSettings({ linkedinUrl: profile.url });
+    const r = await importProfile(profile);
+    return { ...r, name: profile.name, posts: profile.posts.length };
+  } finally {
+    await browser.tabs.remove(tab.id!).catch(() => {});
   }
 }
 
@@ -158,11 +205,23 @@ async function maybeWriteIdeas() {
   // The style card is quick (small model, a few seconds): refresh it after 2 idle minutes if needed.
   if (idle >= 2 * 60_000) await refreshStyleCard(await getSettings()).catch(() => {});
   if (aiBusy() || idle < 8 * 60_000 || new Date().getHours() < 6) return;
-  if ((await db.suggestions.get(`ideas:${todayKey()}`))?.ideas?.length) return;
   const s = await getSettings();
   if (s.paused || !s.onboarded) return;
+  if ((await db.suggestions.get(`ideas:${todayKey()}`))?.ideas?.length) {
+    await maybeLearnBrand();
+    return;
+  }
   ideasRunning = true;
   try { await postIdeas({ auto: true }); } catch { /* you needed the model, or it failed: try again later */ } finally { ideasRunning = false; }
+}
+
+/** Re-read your brand from your activity while you're away: when something new happened, at most every 3 days. */
+async function maybeLearnBrand() {
+  if (!(await kvGet('brandDirty', false))) return;
+  const last = (await kvGet<{ t: number } | null>('brandLearned', null))?.t ?? 0;
+  if (Date.now() - last < 3 * 86_400_000) return;
+  ideasRunning = true;
+  try { await learnBrand({ background: true }); } catch { /* not enough data or model busy: later */ } finally { ideasRunning = false; }
 }
 
 async function dailyJobs() {

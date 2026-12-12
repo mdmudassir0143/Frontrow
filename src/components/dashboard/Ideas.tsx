@@ -95,6 +95,7 @@ function IdeaItem({ idea, i }: { idea: PostIdea; i: number }) {
           <PlatformMark platform={idea.platform} />
           {idea.format && <Chip>{idea.format}</Chip>}
           {idea.topic && <Chip tone="ember">{idea.topic}</Chip>}
+          {idea.pillar && <Chip tone="moss">builds: {idea.pillar}</Chip>}
         </div>
         <h3 className="mt-3 max-w-[48ch] font-display text-[19px] leading-[1.3] text-balance">
           {idea.hook || idea.body.split('\n')[0]}

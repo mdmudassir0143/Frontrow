@@ -23,7 +23,7 @@ function insertDraft(postId: string, text: string, angle?: string): Promise<{ ok
 }
 type OnInsert = (text: string, angle: string) => Promise<{ ok: boolean; why?: string }>;
 
-const REWRITE_LABEL: Record<string, string> = { Shorter: 'Shorter', Warmer: 'Warmer', Funnier: 'Funnier', Expert: 'Expert', Question: '+ Question' };
+const REWRITE_LABEL: Record<string, string> = { Natural: 'More human', Shorter: 'Shorter', Warmer: 'Warmer', Funnier: 'Funnier', Expert: 'Expert', Question: '+ Question' };
 
 export function Panel({ learnFromPage }: { learnFromPage: () => Promise<{ added: number }> }) {
   const st = useContentState();
@@ -595,7 +595,10 @@ function ProfilePill() {
   const st = useContentState();
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const label: Record<string, string> = { name: 'name', niche: 'niche', audience: 'audience', goals: 'goals', tone: 'tone', linkedinUrl: 'LinkedIn link', xHandle: 'X handle' };
+  const label: Record<string, string> = {
+    name: 'name', niche: 'niche', audience: 'audience', goals: 'goals', tone: 'tone', linkedinUrl: 'LinkedIn link', xHandle: 'X handle',
+    'brand.positioning': 'positioning', 'brand.story': 'your story', 'brand.pillars': 'pillars', 'brand.connections': 'who to connect with',
+  };
   return (
     <motion.button
       className="fr-pill"
@@ -612,7 +615,7 @@ function ProfilePill() {
           const r = await send({ type: 'profile:import', profile: p });
           const parts = [
             r.added ? `saved ${r.added} post${r.added === 1 ? '' : 's'} for your voice` : '',
-            r.filled.length ? `filled ${r.filled.map((k) => label[k]).join(', ')}` : '',
+            r.filled.length ? `filled ${r.filled.map((k) => label[k] || k.replace(/^brand\./, '')).join(', ')}` : '',
             r.suggested.length ? `${r.suggested.length} suggestion${r.suggested.length === 1 ? '' : 's'} in Settings` : '',
           ].filter(Boolean);
           setMsg(parts.length ? `Done: ${parts.join(' \u00b7 ')}` : 'Nothing new to learn here');

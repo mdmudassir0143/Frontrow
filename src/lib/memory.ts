@@ -114,6 +114,7 @@ export async function addVoiceSamples(samples: { platform: Platform; kind: 'post
   await db.voice.bulkPut(rows);
   await kvSet('voiceDirty', true);
   await kvSet('styleDirty', true);
+  await kvSet('brandDirty', true);
   const posts = rows.filter((r) => r.kind === 'post');
   if (posts.length) {
     const hist = await kvGet<{ t: number; topics: string[]; platform: Platform }[]>('topicHistory', []);

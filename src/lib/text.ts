@@ -89,7 +89,7 @@ export function hashText(s: string): string {
   return (h >>> 0).toString(36);
 }
 
-const CLICHES = /\b(game[- ]?changer|let me tell you|stay tuned|great post|thanks for sharing|so insightful|couldn'?t agree more|in today'?s fast[- ]paced world|delve|a revelation)\b/i;
+const CLICHES = /\b(game[- ]?changer|let me tell you|stay tuned|great post|thanks for sharing|so insightful|couldn'?t agree more|in today'?s fast[- ]paced world|delve|a revelation|let that sink in|read that again|food for thought|this really resonates|this resonates|a testament to|in the ever[- ]evolving|navigat(e|ing) the (complex|ever)|the (ever[- ]changing|evolving) landscape|key takeaway|truly inspiring|so inspiring|kudos to you)\b/i;
 
 /** Drop whole sentences that lean on a cliché; small models use them even when told not to. */
 export function scrubCliches(text: string): string {
@@ -107,13 +107,55 @@ export function scrubCliches(text: string): string {
 
 /** Comments: remove the punctuation habits that make text read as machine-written. */
 export function humanizeComment(text: string): string {
-  return dropInventions(scrubCliches(text))
+  const out = dropInventions(scrubCliches(text.trim().replace(/^["“](.*)["”]$/s, '$1')))
     .replace(/\s*—\s*/g, ', ')
     .replace(/\s+–\s+/g, ', ')
     .replace(/;\s+/g, '. ')
     .replace(/(\s#\w+)+\s*$/g, '')
-    .replace(/,\s*,/g, ',')
-    .trim();
+    .replace(/,\s*,/g, ',');
+  return plainWords(dropEngagementBait(dropOpeners(oneExclamation(out)))).trim();
+}
+
+/** "Great point! ..." / "Absolutely! ..." / "Love this! ...": the opener gives a bot away. Keeps the rest. */
+const OPENER = /^(great (point|take|insight|share|question)|love (this|that)|so true|this(?: is (?:so )?(?:true|spot on|gold|great))?|absolutely|totally agree|100%|well put|well said|spot on|such a (great|good) (point|reminder)|what a (great|powerful) (post|reminder|story))\s*[!.,:]+\s+/i;
+function dropOpeners(t: string): string {
+  const m = t.match(OPENER);
+  if (!m) return t;
+  const rest = t.slice(m[0].length).trim();
+  return rest.length > 12 ? rest.charAt(0).toUpperCase() + rest.slice(1) : t;
+}
+
+/** A closing "Thoughts?" / "What do you think?" tacked on to farm replies. Dropped when there is more to the reply. */
+const BAIT = /^(thoughts\?|agree\?|what do you think\??|what are your thoughts\??|what's your take\??|curious (to hear|what) (your|others'?|you all|everyone)[^.?!]*[.?!]?|would love to hear (your|others'?)[^.?!]*[.?!]?|anyone else\??)$/i;
+function dropEngagementBait(t: string): string {
+  const parts = t.split(/(?<=[.!?])\s+/);
+  if (parts.length > 1 && BAIT.test(parts[parts.length - 1].trim())) parts.pop();
+  return parts.join(' ');
+}
+
+/** People rarely type more than one "!" in a short reply. Keep the first, turn the rest into full stops. */
+function oneExclamation(t: string): string {
+  let seen = false;
+  return t.replace(/!+/g, () => (seen ? '.' : ((seen = true), '!')));
+}
+
+/** Corporate words nobody says out loud, swapped for the plain one. */
+const PLAIN: [RegExp, string][] = [
+  [/\butili[sz](e|es|ed|ing)\b/gi, 'us$1'],
+  [/\bleverag(e|es|ed|ing)\b/gi, 'us$1'],
+  [/\bpivotal\b/gi, 'key'],
+  [/\binvaluable\b/gi, 'really useful'],
+  [/\bseamless(ly)?\b/gi, 'smooth$1'],
+];
+function plainWords(t: string): string {
+  let out = t;
+  for (const [re, to] of PLAIN) {
+    out = out.replace(re, (m, ...g) => {
+      const w = to.replace(/\$1/g, typeof g[0] === 'string' ? g[0] : '');
+      return /^[A-Z]/.test(m) ? w.charAt(0).toUpperCase() + w.slice(1) : w;
+    });
+  }
+  return out;
 }
 
 /** First-person claims a small model tends to make up: money, tokens, holdings, investments. */
@@ -257,4 +299,14 @@ export function stripTerms(text: string, terms: string[]): string {
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+/** Posts: the LinkedIn-bro tics that make a post read as AI ("Let that sink in.", a closing "Agree?"). */
+export function humanizePost(text: string): string {
+  const lines = scrubCliches(text).replace(/\s*—\s*/g, ', ').split('\n');
+  // A last line that only farms comments ("Agree?", "Thoughts? 👇") goes.
+  const blankTail = () => { while (lines.length > 1 && !lines[lines.length - 1].trim()) lines.pop(); };
+  blankTail();
+  while (lines.length > 1 && /^\s*(agree\??|thoughts\??|what do you think\??|what are your thoughts\??|👇+|drop (a|your) [^.?!]{1,30} (below|in the comments)[.!]?)\s*👇?\s*$/iu.test(lines[lines.length - 1])) { lines.pop(); blankTail(); }
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }

@@ -1,12 +1,13 @@
 import { useEffect } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { Sun, MessagesSquare, TrendingUp, Brain, SlidersHorizontal, Circle } from 'lucide-react';
+import { Sun, MessagesSquare, TrendingUp, Brain, SlidersHorizontal, Circle, Fingerprint } from 'lucide-react';
 import { useAIStatus, useRoute, useSettings, type Route } from './hooks';
 import { ToastProvider, Toggle, cx } from './ui';
 import { Today } from './Today';
 import { Conversations } from './Conversations';
 import { Trends } from './Trends';
 import { Memory } from './Memory';
+import { Brand } from './Brand';
 import { SettingsView } from './Settings';
 import { Welcome } from './Welcome';
 import { PlatformTabs } from './PlatformTabs';
@@ -17,10 +18,11 @@ import type { AIStatus } from '@/lib/ai';
 
 const NAV: { id: Route; label: string; icon: typeof Sun; key: string }[] = [
   { id: 'today', label: 'Today', icon: Sun, key: '1' },
-  { id: 'conversations', label: 'Conversations', icon: MessagesSquare, key: '2' },
-  { id: 'trends', label: 'Trends', icon: TrendingUp, key: '3' },
-  { id: 'memory', label: 'Memory', icon: Brain, key: '4' },
-  { id: 'settings', label: 'Settings', icon: SlidersHorizontal, key: '5' },
+  { id: 'brand', label: 'Brand', icon: Fingerprint, key: '2' },
+  { id: 'conversations', label: 'Conversations', icon: MessagesSquare, key: '3' },
+  { id: 'trends', label: 'Trends', icon: TrendingUp, key: '4' },
+  { id: 'memory', label: 'Memory', icon: Brain, key: '5' },
+  { id: 'settings', label: 'Settings', icon: SlidersHorizontal, key: '6' },
 ];
 
 export function App() {
@@ -68,6 +70,7 @@ export function App() {
                   {route === 'today' && <Today settings={settings} status={status} go={go} />}
                   {route === 'conversations' && <Conversations settings={settings} status={status} />}
                   {route === 'trends' && <Trends settings={settings} />}
+                  {route === 'brand' && <Brand settings={settings} />}
                   {route === 'memory' && <Memory settings={settings} save={save} />}
                   {route === 'settings' && <SettingsView settings={settings} save={save} status={status} refreshStatus={refresh} />}
                 </motion.div>

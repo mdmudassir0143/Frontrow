@@ -32,6 +32,7 @@ For live reload while developing, run `npm run dev` instead.
 
 - **Scroll your feeds.** Posts get a small score badge. ● **Worth a comment** means it's a good opportunity. Click the badge for three drafts in your voice, edit one, then copy it.
 - **Visit your own profile** and click **Learn my voice from this page** so drafts sound like you.
+- **Brand** (dashboard, key `2`) is your brand brain: what you want to be known for, your real story, your audience, the people you want to connect with and why, your content pillars, beliefs, how you think, and your persona on each network. Frontrow fills what it can from your profile and suggests more from your activity (**Learn from my activity**, also done automatically every few days). Replies to posts on your pillars include **Your take** from your point of view, posts by people you want to meet rank higher and get conversation-starting replies, and post ideas each build a pillar.
 - **The dashboard** (toolbar icon) has Today (3 post ideas and the best conversations), Conversations, Trends, Memory (see, edit or delete what it learned; export; forget) and Settings.
 
 ## What it learns from

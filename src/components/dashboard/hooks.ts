@@ -30,8 +30,8 @@ export function useAIStatus(settings: Settings) {
   return { status, refresh };
 }
 
-export type Route = 'today' | 'conversations' | 'trends' | 'memory' | 'settings' | 'welcome';
-const ROUTES: Route[] = ['today', 'conversations', 'trends', 'memory', 'settings', 'welcome'];
+export type Route = 'today' | 'brand' | 'conversations' | 'trends' | 'memory' | 'settings' | 'welcome';
+const ROUTES: Route[] = ['today', 'brand', 'conversations', 'trends', 'memory', 'settings', 'welcome'];
 
 function readHash(): Route {
   const h = location.hash.replace('#', '') as Route;

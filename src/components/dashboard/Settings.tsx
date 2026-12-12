@@ -162,9 +162,9 @@ export function SettingsView({ settings, save, status, refreshStatus }: {
         <Field label={`“Worth a comment” threshold — ${d.hotThreshold}`}>
           <input type="range" min={30} max={90} value={d.hotThreshold} onChange={(e) => set('hotThreshold', +e.target.value)} className="accent-[var(--color-ember)]" />
         </Field>
-        <div className="grid gap-4 sm:grid-cols-5">
+        <div className="grid gap-4 sm:grid-cols-3">
           {(Object.keys(d.weights) as (keyof Settings['weights'])[]).map((k) => (
-            <Field key={k} label={`${{ topic: 'Topic match', recency: 'Freshness', velocity: 'Rising', crowd: 'Few comments', author: 'Known author' }[k]} · ${Math.round(d.weights[k] * 100)}`}>
+            <Field key={k} label={`${{ topic: 'Topic match', recency: 'Freshness', velocity: 'Rising', crowd: 'Few comments', author: 'Known author', people: 'People you want to meet' }[k]} · ${Math.round(d.weights[k] * 100)}`}>
               <input type="range" min={0} max={60} value={Math.round(d.weights[k] * 100)} onChange={(e) => set('weights', { ...d.weights, [k]: +e.target.value / 100 })} className="accent-[var(--color-ember)]" />
             </Field>
           ))}
